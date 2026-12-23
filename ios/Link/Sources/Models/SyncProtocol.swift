@@ -12,6 +12,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
     case kiro = "kiro"
     case claudeCode = "claude-code"
     case openClaw = "openclaw"
+    case dsBot = "ds-bot"
 
     public var id: String { rawValue }
 
@@ -28,6 +29,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .kiro: return "Kiro CLI"
         case .claudeCode: return "Claude Code"
         case .openClaw: return "OpenClaw"
+        case .dsBot: return "DS Bot"
         }
     }
 
@@ -44,6 +46,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .kiro: return "Kiro"
         case .claudeCode: return "Claude"
         case .openClaw: return "OpenClaw"
+        case .dsBot: return "DSH"
         }
     }
 
@@ -60,6 +63,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .kiro: return "PlatformKiro"
         case .claudeCode: return "PlatformClaudeCode"
         case .openClaw: return "PlatformOpenClaw"
+        case .dsBot: return "PlatformDsBot"
         }
     }
 
@@ -92,7 +96,8 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .kiro: return "https://kiro.dev"
         case .claudeCode: return "https://claude.com/product/claude-code"
         case .openClaw: return "https://docs.openclaw.ai"
-        case .hermes: return ""
+
+        case .dsBot, .hermes: return ""
         }
     }
 
@@ -108,6 +113,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .orca: return "Orca Desktop Agent"
         case .kiro, .claudeCode: return String(localized: "Runs on your computer")
         case .openClaw: return String(localized: "Self-Hosted Agent Gateway")
+        case .dsBot: return "DeepSeek Harness"
         }
     }
 
@@ -163,7 +169,7 @@ public struct SyncedGroup: Codable, Identifiable, Equatable, Sendable {
         // Older snapshots stored the default in the language active at creation.
         // User-named groups, including names received from a desktop, are data.
         guard id == Self.standaloneDefault.id,
-              name == Self.standaloneDefault.name || name == "个人智能体" else { return name }
+              name == Self.standaloneDefault.name || name == "个人智能体" || name == "개인 에이전트" else { return name }
         return bundle.localizedString(forKey: Self.standaloneDefault.name, value: nil, table: nil)
     }
 }
@@ -511,6 +517,46 @@ public struct SyncedDecisionOption: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// Metadata only — describes a DS Bot `request_secret` card; never carries a value.
+public struct SyncedDecisionSecretInput: Codable, Equatable, Sendable {
+    public let requestId: String
+    public let name: String
+    public let kind: String
+    public let delivery: String
+    public let botName: String
+    public let purpose: String?
+    public let minLength: Int
+    public let allowsScope: Bool
+    public let locked: Bool?
+    public let readOnly: Bool?
+
+    public init(
+        requestId: String,
+        name: String,
+        kind: String,
+        delivery: String,
+        botName: String,
+        purpose: String? = nil,
+        minLength: Int = 4,
+        allowsScope: Bool = false,
+        locked: Bool? = nil,
+        readOnly: Bool? = nil
+    ) {
+        self.requestId = requestId
+        self.name = name
+        self.kind = kind
+        self.delivery = delivery
+        self.botName = botName
+        self.purpose = purpose
+        self.minLength = minLength
+        self.allowsScope = allowsScope
+        self.locked = locked
+        self.readOnly = readOnly
+    }
+    public var canFillOrAllow: Bool { locked != true && readOnly != true }
+    public var canCancel: Bool { readOnly != true }
+}
+
 public struct SyncedDecision: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let source: String
@@ -527,6 +573,7 @@ public struct SyncedDecision: Codable, Identifiable, Equatable, Sendable {
     public let status: String
     public let resolvedOptionId: String?
     public let options: [SyncedDecisionOption]
+    public let secretInput: SyncedDecisionSecretInput?
 
     public var platform: PlatformId? { PlatformId(rawValue: platformId) }
 
@@ -544,7 +591,8 @@ public struct SyncedDecision: Codable, Identifiable, Equatable, Sendable {
         expiresAt: Double? = nil,
         status: String = "pending",
         resolvedOptionId: String? = nil,
-        options: [SyncedDecisionOption]
+        options: [SyncedDecisionOption],
+        secretInput: SyncedDecisionSecretInput? = nil
     ) {
         self.id = id
         self.source = source
@@ -560,6 +608,7 @@ public struct SyncedDecision: Codable, Identifiable, Equatable, Sendable {
         self.status = status
         self.resolvedOptionId = resolvedOptionId
         self.options = options
+        self.secretInput = secretInput
     }
 
     public func isPending(nowMs: Double = Date().timeIntervalSince1970 * 1000) -> Bool {
@@ -572,6 +621,8 @@ public struct SyncedDecision: Codable, Identifiable, Equatable, Sendable {
         switch source {
         case "hermes": return "Hermes"
         case "muse-sentinel": return "Muse Sentinel"
+        case "ds-bot-secret": return "DS Bot"
+
         default: return "Link"
         }
     }
@@ -962,10 +1013,20 @@ public struct CreateRoomApiResponse: Decodable, Sendable {
 public struct DecideDecisionRequest: Encodable, Equatable, Sendable {
     public let optionId: String
     public let clientRequestId: String
+    /// Write-only secret value for DS Bot `request_secret`; never stored on device.
+    public let secretValue: String?
+    public let secretScope: String?
 
-    public init(optionId: String, clientRequestId: String) {
+    public init(
+        optionId: String,
+        clientRequestId: String,
+        secretValue: String? = nil,
+        secretScope: String? = nil
+    ) {
         self.optionId = optionId
         self.clientRequestId = clientRequestId
+        self.secretValue = secretValue
+        self.secretScope = secretScope
     }
 }
 

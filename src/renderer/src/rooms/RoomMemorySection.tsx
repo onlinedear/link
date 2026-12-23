@@ -4,10 +4,14 @@ import { SwitchPill } from '@/components/ui/Controls'
 import { EmptyLine, Section } from '@/components/info/Section'
 import { Button } from '@/components/ui/Button'
 import { desktopCopy, useDesktopLocale } from '@/lib/desktopCopy'
+import { useT } from '@/lib/i18n'
 import type { CollabRoom } from './model'
-import { DEFAULT_MEMORY_MAX_CHARS, MAX_MEMORY_NOTES_CHARS, roomMemoryBlock } from './roomMemory'
+import { DEFAULT_MEMORY_MAX_CHARS, MAX_MEMORY_NOTES_CHARS, effectiveMemoryPromptChars, resolveRoomPromptBudget, roomMemoryBlock } from './roomMemory'
 import { curateRoomMemory, isCuratingRoom, resetRoomMemory, setRoomCuration, updateRoomMemoryNotes } from './roomStore'
 import { CURATION_HOUR, CURATOR_PLATFORMS, curatorFor } from './memoryCuration'
+import { RoomPromptBudgetEditor } from './RoomPromptBudgetEditor'
+
+const PREVIEW_MAX_CHARS = 12_000
 
 function CurationControls({ room }: { room: CollabRoom }) {
   const curator = curatorFor(room)
@@ -83,6 +87,7 @@ function CurationControls({ room }: { room: CollabRoom }) {
 
 export function RoomMemorySection({ room }: { room: CollabRoom }) {
   useDesktopLocale()
+  const t = useT()
   const memory = room.memory
   const storedNotes = memory?.notes ?? ''
   const [notesDraft, setNotesDraft] = useState(storedNotes)
@@ -97,14 +102,19 @@ export function RoomMemorySection({ room }: { room: CollabRoom }) {
     if (!notesDirty) setNotesDraft(storedNotes)
   }, [storedNotes, notesDirty])
 
-  const autoPreview = useMemo(
-    () => (memory ? roomMemoryBlock({ ...memory, notes: undefined }, { maxChars: DEFAULT_MEMORY_MAX_CHARS }) : ''),
-    [memory]
-  )
-  const usedChars = autoPreview.length + storedNotes.length
+  const { autoPreview, usedChars } = useMemo(() => {
+    if (!memory) return { autoPreview: '', usedChars: 0 }
+    return {
+      autoPreview: roomMemoryBlock({ ...memory, notes: undefined }, { maxChars: PREVIEW_MAX_CHARS, includeArchive: true }),
+      usedChars: roomMemoryBlock(memory, { maxChars: DEFAULT_MEMORY_MAX_CHARS }).length
+    }
+  }, [memory])
   const folded = memory?.foldedCount ?? 0
   const decisionCount = memory?.decisions.length ?? 0
   const artifactCount = memory?.artifacts.length ?? 0
+  const archivedCount = memory?.archive?.length ?? 0
+  const resolvedBudget = resolveRoomPromptBudget(room.promptBudget)
+  const effectiveInjected = effectiveMemoryPromptChars(resolvedBudget)
 
   const commitNotes = () => {
     if (!notesDirty) return
@@ -121,7 +131,10 @@ export function RoomMemorySection({ room }: { room: CollabRoom }) {
             '{0} turns folded · {1} decisions · {2} artifacts',
             [folded, decisionCount, artifactCount]
           )}
+          {archivedCount > 0 ? ` · ${t('Archived decisions: {count}', { count: archivedCount })}` : ''}
         </p>
+
+        <RoomPromptBudgetEditor room={room} />
 
         {autoPreview ? (
           <pre
@@ -165,7 +178,13 @@ export function RoomMemorySection({ room }: { room: CollabRoom }) {
         <CurationControls room={room} />
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-ink-muted tabular-nums">
+          <span
+            className="text-[11px] text-ink-muted tabular-nums"
+            title={t('Local storage keeps up to {max} chars; each turn injects at most {injected}.', {
+              max: DEFAULT_MEMORY_MAX_CHARS,
+              injected: effectiveInjected
+            })}
+          >
             {desktopCopy('{0} / {1} 字符', '{0} / {1} chars', [usedChars, DEFAULT_MEMORY_MAX_CHARS])}
           </span>
           <Button

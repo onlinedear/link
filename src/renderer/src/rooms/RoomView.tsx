@@ -2,18 +2,28 @@ import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { TurnUsageLabel } from '@/components/chat/TurnUsageLabel'
 import { ArtifactSendBackContext } from '@/components/artifact/artifactStore'
 import { RoomDispatchStrip } from './RoomDispatchStrip'
+import {
+  MAX_ATTACHMENT_FILE_BYTES,
+  MAX_ROOM_REFERENCES,
+  prepareTextAttachments,
+  type AttachmentSkipReason
+} from './roomAttachments'
 import { roomDisplayTitle } from './roomTitle'
 import { usePromptSlashMenu } from '@/components/chat/PromptSlashMenu'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { getPlatform } from '@adapters/platforms'
 import {
   ArrowUp,
+  Bell,
+  BellRing,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
   CircleHelp,
   Copy,
   MessagesSquare,
+  Paperclip,
   Pin,
   PinOff,
   Plus,
@@ -21,8 +31,10 @@ import {
   X
 } from 'lucide-react'
 import { TranscriptSearchBar, TranscriptSearchButton } from '@/components/chat/TranscriptSearchBar'
+import { RoomOutboxPanel } from '@/components/outbox/OutboxPanel'
 import { revealTranscriptRow } from '@/lib/transcriptFocus'
 import { WECOM_AUTHOR_PREFIX } from '@shared/wecom'
+import { resizeComposerTextarea } from '@/lib/composerAutosize'
 import { focusRoomMessage, ROOM_FOCUS_EVENT, takeRoomMessageFocus } from './roomFocus'
 import { MarkdownText } from '@/components/chat/MarkdownText'
 import { MediaPreview } from '@/components/chat/MediaPreview'
@@ -53,6 +65,8 @@ import { cn } from '@/lib/cn'
 import { useLocale, useT } from '@/lib/i18n'
 import { shortcutLabel } from '@/lib/shortcuts'
 import { useBotStore } from '@/store/botStore'
+import { selectIsWatched, useWatchStore } from '@/store/watchStore'
+import { toggleRoomWatch } from '@/services/turnWatch'
 import {
   isHumanRoomMessage,
   mentionStartPattern,
@@ -74,6 +88,7 @@ import { exportRoomJsonFile, exportRoomMarkdownFile, NEW_ROOM_ID } from './roomE
 import {
   addRoom,
   continueRoom,
+  markRoomReadIfViewing,
   retryRoomBrief,
   roomSlackDestination,
   stopRoom,
@@ -84,7 +99,7 @@ import {
 import { WorkspaceTools } from './WorkspaceTools'
 import { ChatApprovals, supportsApprovalCards, type ApprovalCardPlatform } from '@/components/chat/ApprovalCard'
 
-export { NEW_ROOM_ID, PinnedRoomsList, RoomList } from './RoomSidebarList'
+export { NEW_ROOM_ID } from './roomExport'
 
 const ROOM_SCENARIOS = [
   {
@@ -487,7 +502,7 @@ function ReferenceList({ references, onRemove }: {
   )
 }
 
-const RoomMessageRow = memo(function RoomMessageRow({
+export const RoomMessageRow = memo(function RoomMessageRow({
   members,
   message,
   finalDeliverable,
@@ -505,6 +520,7 @@ const RoomMessageRow = memo(function RoomMessageRow({
   onExport: (messageId: string) => void
 }) {
   useDesktopLocale()
+  const t = useT()
   const member = members.find((m) => message.authorBotId ? m.botId === message.authorBotId : m.name === message.author)
   const authorBotId = message.authorBotId ?? member?.botId
   const bot = useBotStore((s) => authorBotId ? s.bots.find((b) => b.id === authorBotId) : undefined)
@@ -532,6 +548,11 @@ const RoomMessageRow = memo(function RoomMessageRow({
           <span className="inline-flex items-center gap-1 px-1 text-[11px] text-ink-muted">
             <MessagesSquare className="size-3" />{' '}
             {message.author.startsWith(WECOM_AUTHOR_PREFIX) ? message.author.slice(WECOM_AUTHOR_PREFIX.length) : desktopCopy('我（企业微信）', 'Me (WeCom)')}
+          </span>
+        )}
+        {message.scheduleId && (
+          <span className="inline-flex items-center gap-1 px-1 text-[11px] text-ink-muted" title={message.scheduleId}>
+            <CalendarClock className="size-3" aria-hidden /> {t('Scheduled')}
           </span>
         )}
         <div className="max-w-[76%] rounded-[20px] bg-bubble-user px-4 py-2.5 text-[14px] leading-[22px] whitespace-pre-wrap break-words text-main">
@@ -749,6 +770,21 @@ const RoomTranscript = memo(function RoomTranscript({
 const MAX_COMPOSER_HEIGHT = 200
 const trailingMention = new RegExp(`${mentionStartPattern}([^@＠\\r\\n]*)$`, 'u')
 
+export function RoomRoundLimitBanner({ roomId, rounds }: { roomId: string; rounds: number }) {
+  const t = useT()
+  return (
+    <button
+      type="button"
+      data-testid="room-continue-rounds"
+      onClick={() => void continueRoom(roomId)}
+      title={t('Resume from where the room paused without changing the brief')}
+      className="press rounded-full border border-accent-600/30 bg-accent-50 px-2.5 py-0.5 text-[11.5px] font-medium text-accent-600 hover:bg-accent-100"
+    >
+      {t('Continue for {count} more rounds', { count: rounds })}
+    </button>
+  )
+}
+
 export function RoomView({ id }: { id: string }) {
   useDesktopLocale()
   const t = useT()
@@ -759,18 +795,50 @@ export function RoomView({ id }: { id: string }) {
   const progress = useRooms((s) => s.turnProgress[id])
   const error = useRooms((s) => s.errors[id])
   const continuation = useRooms((s) => s.continuations[id])
+  const roundLimitPause = useRooms((s) => s.roundLimitPauses[id])
   const audience = useRooms((s) => s.externalAudiences[id] ?? s.wecomAudiences[id])
   const wecomLabel = useRooms((s) => s.wecomAudiences[id])?.slice(WECOM_AUTHOR_PREFIX.length)
   const slackAudience = useRooms((s) => s.externalAudiences[id])
   const visibleMessages = useMemo(() => visibleRoomMessages(room?.messages ?? []), [room?.messages])
 
   const bots = useBotStore((s) => s.bots)
+  const roomWatched = useWatchStore(selectIsWatched(`room:${id}`))
   const infoOpen = useBotStore((s) => s.infoPanelOpen)
   const toggleInfoPanel = useBotStore((s) => s.toggleInfoPanel)
   const selectBot = useBotStore((s) => s.selectBot)
 
   const [text, setText] = useState('')
   const [references, setReferences] = useState<RoomReference[]>([])
+  const [readingFiles, setReadingFiles] = useState(false)
+  const [attachFeedback, setAttachFeedback] = useState<string[]>([])
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const attachmentSkipMessage = (reason: AttachmentSkipReason): string => {
+    switch (reason) {
+      case 'too-large': return t('File exceeds {limit} MB', { limit: MAX_ATTACHMENT_FILE_BYTES / 1_000_000 })
+      case 'empty': return t('Empty file')
+      case 'binary': return t('File is not a text file')
+      case 'read-failed': return t('Could not read file')
+      case 'too-many': return t('Too many files')
+    }
+  }
+  const onPickFiles = async (files: FileList | null): Promise<void> => {
+    if (!files || readingFiles) return
+    setReadingFiles(true)
+    try {
+      const { added, skipped } = await prepareTextAttachments(Array.from(files), references.length)
+      if (added.length) {
+        setReferences((prev) => [...prev, ...added].slice(0, MAX_ROOM_REFERENCES))
+        requestAnimationFrame(() => {
+          resize()
+          textareaRef.current?.focus()
+        })
+      }
+      // Nothing is dropped silently: every skipped file is surfaced by name.
+      setAttachFeedback(skipped.map((s) => `${s.name}: ${attachmentSkipMessage(s.reason)}`))
+    } finally {
+      setReadingFiles(false)
+    }
+  }
   const [multiline, setMultiline] = useState(false)
   const [mentionCursor, setMentionCursor] = useState(0)
   const transcriptRef = useRef<HTMLDivElement>(null)
@@ -780,9 +848,7 @@ export function RoomView({ id }: { id: string }) {
   const resize = useCallback(() => {
     const el = textareaRef.current
     if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, MAX_COMPOSER_HEIGHT)}px`
-    setMultiline(el.scrollHeight > 40)
+    setMultiline(resizeComposerTextarea(el, MAX_COMPOSER_HEIGHT))
   }, [])
 
   useLayoutEffect(() => {
@@ -804,6 +870,17 @@ export function RoomView({ id }: { id: string }) {
     window.addEventListener(ROOM_FOCUS_EVENT, receiveFocus)
     return () => window.removeEventListener(ROOM_FOCUS_EVENT, receiveFocus)
   }, [id])
+
+  useEffect(() => {
+    const markVisible = () => markRoomReadIfViewing(id)
+    markVisible()
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', markVisible)
+    if (typeof window !== 'undefined') window.addEventListener('focus', markVisible)
+    return () => {
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', markVisible)
+      if (typeof window !== 'undefined') window.removeEventListener('focus', markVisible)
+    }
+  }, [id, room?.messages.length])
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -871,12 +948,15 @@ export function RoomView({ id }: { id: string }) {
   const prompts = usePromptSlashMenu(textareaRef, text, setText, resize, recipient, mentionCandidates.length > 0)
   if (!room) return <CreateRoom />
 
-  const canSend = Boolean(text.trim() || references.length)
+  // Sending is gated while attachment files are still being read, so a brief
+  // can never go out without a file that then resurrects into the next draft.
+  const canSend = !readingFiles && Boolean(text.trim() || references.length)
   const submit = () => {
     if (!canSend) return
     void submitBrief(id, text, { references })
     setText('')
     setReferences([])
+    setAttachFeedback([])
     setMentionCursor(0)
   }
 
@@ -915,6 +995,11 @@ export function RoomView({ id }: { id: string }) {
   const hermesAccount = room.members.find((m) => m.platform === 'hermes')?.accountId
   const slackDestination = roomSlackDestination(room)
   const slackLabel = (slackDestination?.channel ?? room.slackChannel ?? slackAudience?.replace(/^Slack\s+/, ''))?.trim()
+  const roomStatusLine = speaker
+    ? `@${speaker} ${desktopCopy("正在回复…", "Replying…")}`
+    : room.finalId
+      ? desktopCopy("已定稿", "Finalized")
+      : desktopCopy("{0} 位成员", "{0} Members", [room.members.length])
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
@@ -946,12 +1031,14 @@ export function RoomView({ id }: { id: string }) {
           ) : null}
         </div>
 
-        {/* Center Grok Floating Capsule (Clean Title Only) */}
+        {/* Center Grok Floating Capsule */}
         <button
           type="button"
           data-capsule
+          data-room-header-capsule
           onClick={toggleInfoPanel}
           aria-expanded={infoOpen}
+          aria-label={`${roomDisplayTitle(room)} · ${roomStatusLine}`}
           title={`${roomDisplayTitle(room)} · ${room.members.map((m) => m.name).join(' · ')}`}
           className={cn(
             'no-drag group press flex h-10 max-w-[min(420px,50%)] min-w-0 items-center gap-2 rounded-full pr-3.5 pl-2',
@@ -963,22 +1050,49 @@ export function RoomView({ id }: { id: string }) {
             speakingName={speaker}
             size="xs"
             ringClassName="ring-main"
+            seed={room.id}
+            avatar={room.avatar}
+            avatarShape={room.avatarShape}
+            avatarColor={room.avatarColor}
           />
-          <h1 className="min-w-0 truncate text-[14px] leading-[18px] font-medium text-ink">
-            {roomDisplayTitle(room)}
-          </h1>
+          <span className="flex min-w-0 flex-col items-start">
+            <h1 className="max-w-full min-w-0 truncate text-[14px] leading-[18px] font-medium text-ink">
+              {roomDisplayTitle(room)}
+            </h1>
+            <span
+              className={cn(
+                '-mt-0.5 max-w-full truncate text-[10.5px] leading-[13px]',
+                speaker ? 'shimmer-text font-medium text-ink-secondary' : 'text-ink-muted'
+              )}
+              data-capsule-status
+            >
+              {roomStatusLine}
+            </span>
+          </span>
           <ChevronRight
             aria-hidden
             className={cn(
               '-ml-2 size-4 w-0 shrink-0 -translate-x-1.5 text-ink-muted opacity-0 blur-[3px]',
               'transition-[width,margin,opacity,filter,translate] duration-[290ms] ease-spring-tap',
-              'group-hover:ml-0 group-hover:w-4 group-hover:translate-x-0 group-hover:opacity-100 group-hover:blur-none'
+              'group-hover:ml-0 group-hover:w-4 group-hover:translate-x-0 group-hover:opacity-100 group-hover:blur-none',
+              'group-focus-visible:ml-0 group-focus-visible:w-4 group-focus-visible:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:blur-none'
             )}
           />
         </button>
 
         {/* Quiet Icon-Only Right Actions */}
         <div className="no-drag flex min-w-0 flex-1 items-center justify-end gap-1">
+          <IconButton
+            label={roomWatched ? t('Watching this turn') : t('Notify when finished')}
+            active={roomWatched}
+            disabled={!speaker && !roomWatched}
+            onClick={() => toggleRoomWatch(room)}
+          >
+            {roomWatched ? <BellRing aria-hidden /> : <Bell aria-hidden />}
+          </IconButton>
+          <IconButton label={desktopCopy("新建群聊", "New group chat")} onClick={() => selectBot(NEW_ROOM_ID)}>
+            <ArkComposeNewSvg />
+          </IconButton>
           <TranscriptSearchButton />
           {room.messages.length > 0 && (
             <Menu>
@@ -998,9 +1112,6 @@ export function RoomView({ id }: { id: string }) {
           >
             {room.pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
           </IconButton>
-          <IconButton label={desktopCopy("新建群聊", "New group chat")} onClick={() => selectBot(NEW_ROOM_ID)}>
-            <ArkComposeNewSvg />
-          </IconButton>
           <IconButton
             label={infoOpen ? desktopCopy("收起详情", "Collapse Details") : desktopCopy("打开详情", "Open Details")}
             shortcut={shortcutLabel('I')}
@@ -1019,7 +1130,9 @@ export function RoomView({ id }: { id: string }) {
           <p role="alert" className="text-[12.5px] text-status-error">
             {desktopNotice(error)}
           </p>
-          {!speaker && continuation && (
+          {!speaker && roundLimitPause ? (
+            <RoomRoundLimitBanner roomId={id} rounds={room.limit} />
+          ) : !speaker && continuation ? (
             <button
               type="button"
               onClick={() => void continueRoom(id)}
@@ -1031,8 +1144,7 @@ export function RoomView({ id }: { id: string }) {
             >
               {desktopCopy(`继续 ${room.limit} 轮`, `Continue ${room.limit} rounds`)}
             </button>
-          )}
-          {!speaker && room.brief.trim() && (
+          ) : !speaker && room.brief.trim() ? (
             <button
               type="button"
               onClick={() => void retryRoomBrief(id)}
@@ -1040,7 +1152,7 @@ export function RoomView({ id }: { id: string }) {
             >
               {desktopCopy("重试本轮", "Retry round")}
             </button>
-          )}
+          ) : null}
           {!room.coordinatorId && room.mode === 'manual' &&
             room.members.map((m) => (
               <button
@@ -1059,7 +1171,15 @@ export function RoomView({ id }: { id: string }) {
       {visibleMessages.length === 0 && !speaker ? (
         <div className="flex min-h-0 flex-1 animate-veil-in flex-col items-center justify-center gap-5 px-8 pb-6 text-center">
           <div className="flex flex-col items-center gap-3">
-            <RoomAvatarCluster members={room.members} size="lg" ringClassName="ring-main" />
+            <RoomAvatarCluster
+              members={room.members}
+              size="lg"
+              ringClassName="ring-main"
+              seed={room.id}
+              avatar={room.avatar}
+              avatarShape={room.avatarShape}
+              avatarColor={room.avatarColor}
+            />
             <h2 className="text-[17px] leading-6 font-medium tracking-tight text-ink">
               {roomDisplayTitle(room)}
             </h2>
@@ -1152,6 +1272,7 @@ export function RoomView({ id }: { id: string }) {
             />
           ))}
       </div>
+      <RoomOutboxPanel roomId={id} />
 
       {/* Clean Grok Pill Composer */}
       <div className="shrink-0 px-6 pt-2 pb-5">
@@ -1213,7 +1334,29 @@ export function RoomView({ id }: { id: string }) {
                 setReferences((prev) => prev.filter((_, i) => i !== index))
               } />
             )}
+            {attachFeedback.length > 0 && (
+              <ul role="alert" className="grid gap-0.5 px-1 pt-1 text-[12px] text-status-error">
+                {attachFeedback.map((line, index) => (
+                  <li key={index} className="break-words">{line}</li>
+                ))}
+              </ul>
+            )}
             <div className="flex items-end gap-0.5">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept=".txt,.md,.markdown,.json,.csv,.tsv,.log,.xml,.html,.css,.js,.jsx,.ts,.tsx,.py,.yml,.yaml,.toml,text/plain"
+                className="hidden"
+                onChange={(e) => { void onPickFiles(e.target.files); e.target.value = '' }}
+              />
+              <IconButton
+                label={t('Attach text files')}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Paperclip className="size-4" />
+              </IconButton>
+
               <IconButton
                 label={desktopCopy("提及成员 (@)", "Mention members (@)")}
                 onClick={() => {

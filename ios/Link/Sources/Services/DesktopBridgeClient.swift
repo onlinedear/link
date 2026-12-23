@@ -33,9 +33,11 @@ public actor DesktopBridgeClient {
     /// agents on the desktop; the phone relays messages and approval decisions).
     /// `decisions-v1`: this build renders unified Decision Inbox quick replies when
     /// the desktop echoes `decisions-v1`; older desktops omit it and get the legacy UI.
-    static let syncCapabilities = "orca-platform-v1,acp-platform-v1,openclaw-platform-v1,room-create-v1,decisions-v1"
+    /// `secret-input-v1`: this build renders masked write-only DS Bot secret inputs.
+    static let syncCapabilities = "orca-platform-v1,acp-platform-v1,openclaw-platform-v1,room-create-v1,decisions-v1,secret-input-v1"
     public static let roomCreateCapability = "room-create-v1"
     public static let decisionsCapability = "decisions-v1"
+    public static let secretInputCapability = "secret-input-v1"
 
     /// A pairing host is either a bare LAN/Tailscale IP (reached as
     /// `http://<ip>:<port>`) or a full `https://` relay origin advertised by the
@@ -372,7 +374,9 @@ public actor DesktopBridgeClient {
         desktop: PairedDesktopInfo,
         decisionId: String,
         optionId: String,
-        clientRequestId: String
+        clientRequestId: String,
+        secretValue: String? = nil,
+        secretScope: String? = nil
     ) async throws -> DecideDecisionApiResponse {
         let pathSegment = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#%"))
         let encodedId = decisionId.addingPercentEncoding(withAllowedCharacters: pathSegment) ?? decisionId
@@ -384,7 +388,12 @@ public actor DesktopBridgeClient {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer \(desktop.deviceToken)", forHTTPHeaderField: "Authorization")
         req.httpBody = try JSONEncoder().encode(
-            DecideDecisionRequest(optionId: optionId, clientRequestId: clientRequestId)
+            DecideDecisionRequest(
+                optionId: optionId,
+                clientRequestId: clientRequestId,
+                secretValue: secretValue,
+                secretScope: secretScope
+            )
         )
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else {

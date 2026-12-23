@@ -249,6 +249,8 @@ export interface ChatMessage {
   media?: ChatMediaPart[]
   /** Coding agents: tokens / cost / context reported for this turn. */
   turnUsage?: TurnUsage
+  /** Local schedule ID when this user message was sent by a scheduled automation. */
+  scheduleId?: string
 }
 
 export interface BotActivity {

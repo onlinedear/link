@@ -1,4 +1,4 @@
-import { PinnedRoomsList, RoomList } from '@/rooms/RoomSidebarList'
+import { RoomDndNotice } from '@/rooms/RoomSidebarList'
 import { type KeyboardEvent } from 'react'
 import { Plus, Search, Settings } from 'lucide-react'
 import { hasSeenOnboarding } from '@/components/onboarding/onboardingState'
@@ -16,8 +16,8 @@ import { shortcutLabel } from '@/lib/shortcuts'
 import { useBotStore } from '@/store/botStore'
 import { TasksNavButton } from './TasksNavButton'
 import { WorkspaceNavButton } from '@/components/sidebar/WorkspaceNavButton'
+import { defaultSettingsTabForPlatform } from '@/components/settings/settingsTabs'
 import { BotList } from './BotList'
-import { isAcpPlatform, acpAccountsTab } from '@adapters/platforms'
 import { PeerList } from '@/components/peers/PeerList'
 
 interface SidebarProps {
@@ -46,32 +46,7 @@ export function Sidebar({ onAddBot }: SidebarProps) {
   )
   const unseenGuide = !onboardingOpen && !hasSeenOnboarding()
 
-  const defaultSettingsTab =
-    selectedPlatformId === 'dot'
-      ? 'dot-accounts'
-      : selectedPlatformId === 'grok'
-        ? 'grok-accounts'
-        : selectedPlatformId === 'hark'
-          ? 'hark-accounts'
-          : selectedPlatformId === 'gemini' ? 'gemini-accounts'
-          : selectedPlatformId === 'gemini-web' ? 'gemini-web-accounts'
-          : selectedPlatformId === 'hermes'
-            ? 'hermes-accounts'
-            : selectedPlatformId === 'antigravity'
-              ? 'antigravity-accounts'
-              : selectedPlatformId === 'cue'
-                ? 'cue-accounts'
-                : selectedPlatformId === 'ds-bot'
-                  ? 'ds-bot-accounts'
-                  : selectedPlatformId === 'orca'
-                    ? 'orca-accounts'
-                    : isAcpPlatform(selectedPlatformId)
-                      ? acpAccountsTab(selectedPlatformId)
-                    : selectedPlatformId === 'today'
-                      ? 'today-accounts'
-                      : selectedPlatformId === 'rooter'
-                        ? 'rooter-accounts'
-                        : 'muse-accounts'
+  const defaultSettingsTab = defaultSettingsTabForPlatform(selectedPlatformId)
 
   // Typing while the sidebar has focus starts a search.
   const typeToSearch = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -89,10 +64,9 @@ export function Sidebar({ onAddBot }: SidebarProps) {
         <div className="flex min-h-0 w-full flex-1 flex-col items-center px-1.5 pt-1 pb-2">
           <WorkspaceNavButton compact />
           <TasksNavButton compact />
-          <PinnedRoomsList compact />
           <BotList />
           <PeerList compact />
-          <RoomList compact />
+          <RoomDndNotice />
         </div>
         <div className="no-drag flex shrink-0 flex-col items-center gap-1.5 pb-3 pt-1">
           <IconButton
@@ -125,7 +99,7 @@ export function Sidebar({ onAddBot }: SidebarProps) {
             round
             active={settingsOpen}
             label={tr("Settings & accounts")}
-            onClick={() => setSettingsOpen(!settingsOpen)}
+            onClick={() => setSettingsOpen(!settingsOpen, settingsOpen ? undefined : defaultSettingsTab)}
           >
             <Settings />
           </IconButton>
@@ -159,13 +133,12 @@ export function Sidebar({ onAddBot }: SidebarProps) {
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col px-2 pt-0.5 pb-2">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pt-0.5 pb-2">
         <WorkspaceNavButton />
         <TasksNavButton />
-        <PinnedRoomsList />
         <BotList />
         <PeerList />
-        <RoomList />
+        <RoomDndNotice />
       </div>
 
       <footer className="no-drag flex shrink-0 items-center justify-between gap-1.5 border-t border-ink/[0.06] px-2.5 py-2">

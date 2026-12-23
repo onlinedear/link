@@ -26,3 +26,8 @@ android/Link/.idea/
 
 # Unlisted OTA install path for the iOS build
 website/.ota-slug
+
+# Android upload keystores must never be committed.
+android/Link/*.jks
+android/Link/*.keystore
+*.jks

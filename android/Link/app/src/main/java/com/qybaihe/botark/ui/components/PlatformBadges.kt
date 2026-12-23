@@ -47,6 +47,9 @@ fun PlatformId.drawableRes(): Int = when (this) {
     PlatformId.KIRO -> R.drawable.ic_platform_kiro
     PlatformId.CLAUDE_CODE -> R.drawable.ic_platform_claude_code
     PlatformId.OPENCLAW -> R.drawable.ic_platform_openclaw
+    PlatformId.DS_BOT -> R.drawable.ic_platform_hermes
+    PlatformId.TODAY -> R.drawable.ic_platform_dot
+    PlatformId.GEMINI, PlatformId.GEMINI_WEB -> R.drawable.ic_platform_dot
 }
 
 // Official Orca app icon (stablyai/orca), embedded because this change was

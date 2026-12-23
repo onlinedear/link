@@ -96,6 +96,7 @@ extension PlatformId {
         case .kiro: return Color(red: 0.56, green: 0.27, blue: 1.0)
         case .claudeCode: return Color(red: 0.85, green: 0.47, blue: 0.34)
         case .openClaw: return Color(red: 0.89, green: 0.27, blue: 0.27)
+        case .dsBot: return Color(red: 0.30, green: 0.42, blue: 0.95)
         }
     }
 }

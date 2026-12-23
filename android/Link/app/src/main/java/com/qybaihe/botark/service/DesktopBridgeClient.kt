@@ -1,5 +1,6 @@
 package com.qybaihe.botark.service
 
+import com.qybaihe.botark.tr
 import android.os.Build
 import com.qybaihe.botark.model.CreateRoomApiResponse
 import com.qybaihe.botark.model.CreateRoomRequest
@@ -104,7 +105,7 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
          * - `decisions-v1`: this build renders unified Decision Inbox quick replies
          *   when the desktop echoes `decisions-v1`; older desktops use legacy approvals.
          */
-        const val CAPS_QUERY = "caps=orca-platform-v1,acp-platform-v1,openclaw-platform-v1,room-create-v1,decisions-v1"
+        const val CAPS_QUERY = "caps=orca-platform-v1,acp-platform-v1,openclaw-platform-v1,room-create-v1,decisions-v1,secret-input-v1"
 
         /**
          * A pairing host is a bare LAN/Tailscale IP (reached as `http://<ip>:<port>`) or a full
@@ -170,6 +171,10 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
         deferred.awaitAll().firstOrNull { it != null }
     }
 
+    // NOTE: the bridge scheme is intentionally always plain http/ws here.
+    // Guessing TLS from the port number was removed at maintainer request;
+    // an explicit scheme from pairing will land in a dedicated PR.
+
     internal fun pairUrl(host: String, port: Int): String =
         "${origin(host, port)}/api/mobile/v1/pair?$CAPS_QUERY"
 
@@ -190,7 +195,7 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
     ): Triple<PairedDesktopInfo, WorkspaceSnapshot, List<DirectHermesCredential>> = withContext(Dispatchers.IO) {
         val activeHost = probeBestHost(payload.hosts, payload.port)
             ?: throw DesktopBridgeException(
-                "无法连接电脑端（${payload.hosts.joinToString(", ")}），请确认在同一 Wi-Fi / Tailscale 下"
+                tr("无法连接电脑端（${payload.hosts.joinToString(", ")}），请确认在同一 Wi-Fi / Tailscale 下")
             )
 
         val deviceName = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}".trim()
@@ -210,9 +215,9 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
         val respBody = client.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             val parsed = runCatching { json.decodeFromString<PairApiResponse>(raw) }.getOrNull()
-                ?: throw DesktopBridgeException("电脑端返回数据无效（HTTP ${resp.code}）")
+                ?: throw DesktopBridgeException(tr("电脑端返回数据无效（HTTP ${resp.code}）"))
             if (!resp.isSuccessful || !parsed.ok || parsed.deviceId.isNullOrBlank() || parsed.deviceToken.isNullOrBlank()) {
-                throw DesktopBridgeException(parsed.message ?: "配对失败（HTTP ${resp.code}）")
+                throw DesktopBridgeException(parsed.message?.let { tr(it) } ?: tr("配对失败（HTTP ${resp.code}）"))
             }
             parsed
         }
@@ -249,8 +254,8 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
             .build()
 
         client.newCall(req).execute().use { resp ->
-            if (resp.code == 401) throw DesktopBridgeException("设备授权已失效，请重新扫码", unauthorized = true)
-            if (!resp.isSuccessful) throw DesktopBridgeException("同步失败（HTTP ${resp.code}）")
+            if (resp.code == 401) throw DesktopBridgeException(tr("设备授权已失效，请重新扫码"), unauthorized = true)
+            if (!resp.isSuccessful) throw DesktopBridgeException(tr("同步失败（HTTP ${resp.code}）"))
             val raw = resp.body?.string().orEmpty()
             val parsed = json.decodeFromString<SnapshotApiResponse>(raw)
             SnapshotFetchResult(
@@ -274,15 +279,15 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
                 attachments = attachments.takeIf { it.isNotEmpty() }
             )
         )
-        return postCommand(desktop, "bots", botId, "send", failure = "发送失败", body = body.toRequestBody(jsonMedia))?.messageId
+        return postCommand(desktop, "bots", botId, "send", failure = tr("发送失败"), body = body.toRequestBody(jsonMedia))?.messageId
     }
 
     suspend fun stopGeneration(desktop: PairedDesktopInfo, botId: String) {
-        postCommand(desktop, "bots", botId, "stop", failure = "停止生成失败")
+        postCommand(desktop, "bots", botId, "stop", failure = tr("停止生成失败"))
     }
 
     suspend fun startNewSession(desktop: PairedDesktopInfo, botId: String) {
-        postCommand(desktop, "bots", botId, "new-session", failure = "新建会话失败")
+        postCommand(desktop, "bots", botId, "new-session", failure = tr("新建会话失败"))
     }
 
     suspend fun sendRoomMessage(
@@ -294,11 +299,11 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
         val body = json.encodeToString(
             SendMessageBody(text = text, clientMessageId = clientMessageId)
         )
-        return postCommand(desktop, "rooms", roomId, "send", failure = "发送失败", body = body.toRequestBody(jsonMedia))?.messageId
+        return postCommand(desktop, "rooms", roomId, "send", failure = tr("发送失败"), body = body.toRequestBody(jsonMedia))?.messageId
     }
 
     suspend fun stopRoom(desktop: PairedDesktopInfo, roomId: String) {
-        postCommand(desktop, "rooms", roomId, "stop", failure = "停止协作失败")
+        postCommand(desktop, "rooms", roomId, "stop", failure = tr("停止协作失败"))
     }
 
     suspend fun createRoom(
@@ -312,12 +317,12 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
             .post(body)
             .build()
         client.newCall(req).execute().use { resp ->
-            if (resp.code == 401) throw DesktopBridgeException("授权已失效", unauthorized = true)
+            if (resp.code == 401) throw DesktopBridgeException(tr("授权已失效"), unauthorized = true)
             val payload = runCatching {
                 json.decodeFromString<CreateRoomApiResponse>(resp.body?.string().orEmpty())
             }.getOrNull()
             if (!resp.isSuccessful || payload == null || !payload.ok || payload.roomId.isNullOrBlank()) {
-                throw DesktopBridgeException(payload?.message ?: "创建协作群失败（HTTP ${resp.code}）")
+                throw DesktopBridgeException(payload?.message?.let { tr(it) } ?: tr("创建协作群失败（HTTP ${resp.code}）"))
             }
             payload
         }
@@ -333,7 +338,7 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
         val body = json.encodeToString(ApprovalDecisionBody(platformId.wireId, decision))
         postCommand(
             desktop, "approvals", accountId, approvalId,
-            failure = "审批提交失败", body = body.toRequestBody(jsonMedia)
+            failure = tr("审批提交失败"), body = body.toRequestBody(jsonMedia)
         )
     }
 
@@ -382,9 +387,11 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
         desktop: PairedDesktopInfo,
         decisionId: String,
         optionId: String,
-        clientRequestId: String
+        clientRequestId: String,
+        secretValue: String? = null,
+        secretScope: String? = null
     ): DecideDecisionApiResponse = withContext(Dispatchers.IO) {
-        val body = json.encodeToString(DecideDecisionRequest(optionId, clientRequestId))
+        val body = json.encodeToString(DecideDecisionRequest(optionId, clientRequestId, secretValue, secretScope))
             .toRequestBody(jsonMedia)
         val req = Request.Builder()
             .url(decisionUrl(desktop, decisionId))
@@ -392,12 +399,12 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
             .post(body)
             .build()
         client.newCall(req).execute().use { resp ->
-            if (resp.code == 401) throw DesktopBridgeException("设备授权已失效，请重新扫码", unauthorized = true)
+            if (resp.code == 401) throw DesktopBridgeException(tr("设备授权已失效，请重新扫码"), unauthorized = true)
             val payload = runCatching {
                 json.decodeFromString<DecideDecisionApiResponse>(resp.body?.string().orEmpty())
             }.getOrNull()
             if (!resp.isSuccessful || payload == null || !payload.ok) {
-                throw DesktopBridgeException(payload?.message ?: "决策提交失败（HTTP ${resp.code}）")
+                throw DesktopBridgeException(payload?.message ?: tr("决策提交失败（HTTP ${resp.code}）"))
             }
             payload
         }
@@ -416,11 +423,11 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
             .post(body)
             .build()
         client.newCall(req).execute().use { resp ->
-            if (resp.code == 401) throw DesktopBridgeException("授权已失效", unauthorized = true)
+            if (resp.code == 401) throw DesktopBridgeException(tr("授权已失效"), unauthorized = true)
             val payload = runCatching {
                 json.decodeFromString<DesktopCommandResponse>(resp.body?.string().orEmpty())
             }.getOrNull()
-            if (!resp.isSuccessful) throw DesktopBridgeException(payload?.message ?: "$failure（HTTP ${resp.code}）")
+            if (!resp.isSuccessful) throw DesktopBridgeException(payload?.message?.let { tr(it) } ?: "$failure（HTTP ${resp.code}）")
             payload
         }
     }

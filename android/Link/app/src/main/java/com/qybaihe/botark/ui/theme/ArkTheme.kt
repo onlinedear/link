@@ -131,6 +131,9 @@ fun PlatformId.brandColor(): Color = when (this) {
     PlatformId.KIRO -> Color(0xFF9046FF)
     PlatformId.CLAUDE_CODE -> Color(0xFFD97757)
     PlatformId.OPENCLAW -> Color(0xFFE5383B)
+    PlatformId.DS_BOT -> Color(0xFF4D6BFE)
+    PlatformId.TODAY -> Color(0xFF16A34A)
+    PlatformId.GEMINI, PlatformId.GEMINI_WEB -> Color(0xFF1A73E8)
 }
 
 fun ConnectionStatus.dotColor(): Color = when (this) {
