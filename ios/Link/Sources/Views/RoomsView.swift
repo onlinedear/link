@@ -54,11 +54,7 @@ struct RoomsView: View {
         ZStack(alignment: .top) {
             ArkTheme.canvas.ignoresSafeArea()
 
-            LinearGradient(
-                colors: [ArkTheme.prismViolet.opacity(0.06), ArkTheme.prismBlue.opacity(0.03), .clear],
-                startPoint: .topTrailing,
-                endPoint: .bottomLeading
-            )
+            ArkTheme.pageGlow
             .frame(height: 220)
             .ignoresSafeArea()
 
@@ -87,7 +83,7 @@ struct RoomsView: View {
                             }
                         }
                         .padding(.horizontal, 18)
-                        .padding(.bottom, 92)
+                        .padding(.bottom, 88)
                     }
                     .refreshable {
                         await store.reconnectDesktop()
@@ -98,7 +94,7 @@ struct RoomsView: View {
         .studioToolbar(actions: listActions) {
             HStack(spacing: 10) {
                 Text(String(localized: "Rooms"))
-                    .font(ArkFont.bold(21))
+                    .font(ArkFont.bold(19))
                     .tracking(-0.4)
                 LivingPulseDot(
                     color: store.connectionState.isBridgeConnected ? ArkTheme.emerald : .gray,
@@ -543,7 +539,8 @@ struct RoomChatView: View {
                     pendingCaretUTF16: $templateState.pendingCaretUTF16
                 )
                 .padding(.horizontal, 4)
-                .padding(.vertical, 1)
+                .frame(minHeight: 32, alignment: .center)
+                .padding(.vertical, 4)
 
                 let ready = canSend && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button {
@@ -1030,9 +1027,13 @@ private struct RoomMessageRow: View {
                             topTrailingRadius: 16,
                             style: .continuous
                         )
-                        markdownText(displayBody(message.text))
-                            .font(ArkFont.regular(13.5))
-                            .lineSpacing(3)
+                        Group {
+                            if message.isUser {
+                                InlineMarkdownText(raw: displayBody(message.text), fontSize: 13.5, lineSpacing: 3)
+                            } else {
+                                MarkdownMessageView(raw: displayBody(message.text), fontSize: 13.5, lineSpacing: 3)
+                            }
+                        }
                             .foregroundStyle(message.isUser ? ArkTheme.onInk : .primary)
                             .textSelection(.enabled)
                             .padding(.horizontal, 12)
@@ -1111,16 +1112,6 @@ private struct RoomMessageRow: View {
             with: "",
             options: [.regularExpression, .caseInsensitive]
         )
-    }
-
-    private func markdownText(_ raw: String) -> Text {
-        if let attr = try? AttributedString(
-            markdown: raw,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            return Text(attr)
-        }
-        return Text(raw)
     }
 }
 

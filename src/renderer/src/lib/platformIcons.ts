@@ -4,8 +4,6 @@ import museIcon from "@/assets/platforms/muse.svg"
 import harkIcon from "@/assets/platforms/hark.svg"
 import dotIcon from "@/assets/platforms/dot.svg"
 import geminiIcon from "@/assets/platforms/gemini.svg"
-import qwenIcon from "@/assets/platforms/qwen.svg"
-import doubaoIcon from "@/assets/platforms/doubao.svg"
 import hermesIcon from "@/assets/platforms/hermes.png"
 import antigravityIcon from "@/assets/platforms/antigravity.png"
 import cueIcon from "@/assets/platforms/cue.svg"
@@ -13,6 +11,8 @@ import dsBotIcon from "@/assets/platforms/ds-bot.svg"
 import orcaIcon from "@/assets/platforms/orca.svg"
 // LobeHub's MIT icon set (github.com/lobehub/lobe-icons). New platforms take their
 // mark from here: `@lobehub/icons-static-svg/icons/<name>-color.svg` (or `<name>.svg`).
+import qwenIcon from "@lobehub/icons-static-svg/icons/qwen-color.svg"
+import doubaoIcon from "@lobehub/icons-static-svg/icons/doubao-color.svg"
 import kiroIcon from "@lobehub/icons-static-svg/icons/kiro-color.svg"
 import claudeCodeIcon from "@lobehub/icons-static-svg/icons/claudecode-color.svg"
 import openClawIcon from "@lobehub/icons-static-svg/icons/openclaw-color.svg"
@@ -52,7 +52,7 @@ const ICONS: Partial<Record<PlatformId, string>> = {
  * Marks drawn on a transparent background (most LobeHub icons), as opposed to
  * app icons that fill their own tile. Large tiles inset them on a neutral surface.
  */
-const BARE_MARKS: ReadonlySet<PlatformId> = new Set<PlatformId>(["claude-code", "openclaw"])
+const BARE_MARKS: ReadonlySet<PlatformId> = new Set<PlatformId>(["claude-code", "openclaw", "qwen", "doubao"])
 
 export function platformIcon(id: PlatformId | undefined): string | undefined {
   return id ? ICONS[id] : undefined

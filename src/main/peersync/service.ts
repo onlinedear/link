@@ -8,9 +8,19 @@ import { createServer, type IncomingMessage, type Server as HttpServer } from 'n
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import type { CipherState, CipherStateOptions } from '../crypto/noise/index'
-import type { PeerBotApprovalView, PeerInbound, PeerSyncStateView } from '@shared/peerSync'
+import {
+  PEER_SYNC_OFFICIAL_RELAY_URL,
+  PEER_SYNC_RELAY_DEFAULT_PORT,
+  type PeerBotApprovalView,
+  type PeerInbound,
+  type PeerRelayConfig,
+  type PeerRelayMode,
+  type PeerSyncStateView
+} from '@shared/peerSync'
 import { resolveDialTarget } from './dial'
 import { RelayClient, RelayPeerSocket } from './relay/client'
+import { RELAY_PATH } from './relay/limits'
+import { OpaqueRelay } from './relay/server'
 import { RelayConfigStore, type RelayStateView } from './relay-config'
 import { normalizeRelayUrl } from './relay/url'
 import { PEER_SOCKET_OPEN, type PeerSocket } from './socket'
@@ -109,6 +119,12 @@ export interface PeerSyncServiceOptions {
   /** Test override. Production loads `relay.json`. */
   relayUrl?: string
   relayEnabled?: boolean
+  relayMode?: PeerRelayMode
+  /** Test override. Production uses the Link-hosted relay URL. */
+  officialRelayUrl?: string
+  localRelayPort?: number
+  localRelayBindHost?: string
+  localRelayAdvertiseHost?: string
 }
 
 interface ActiveInvite {
@@ -173,6 +189,8 @@ export class PeerSyncService {
   private readonly handshakes = new Set<PeerSocket>()
   private readonly relayStore: RelayConfigStore
   private relay: RelayClient | null = null
+  private localRelay: OpaqueRelay | null = null
+  private activeRelayUrl: string | null = null
   private relayStatus: RelayStateView['status'] = 'off'
   private relayError: string | null = null
   private readonly peerRelayHints = new Map<string, string>()
@@ -219,8 +237,15 @@ export class PeerSyncService {
     this.admission = new HandshakeAdmission(this.now, IP_UPGRADE_LIMIT, IP_ATTEMPT_WINDOW_MS, MAX_CONCURRENT_HANDSHAKES)
     this.pairAdmission = new HandshakeAdmission(this.now, IP_ATTEMPT_LIMIT, IP_ATTEMPT_WINDOW_MS)
     this.relayStore = new RelayConfigStore(options.directory)
-    if (options.relayUrl !== undefined || options.relayEnabled !== undefined) {
-      this.relayStore.save(options.relayEnabled === true, options.relayUrl ?? null)
+    if (options.relayUrl !== undefined || options.relayEnabled !== undefined || options.relayMode !== undefined) {
+      const mode = options.relayMode
+        ?? (options.relayUrl === PEER_SYNC_OFFICIAL_RELAY_URL ? 'official' : options.relayUrl ? 'self-hosted' : 'official')
+      this.relayStore.save({
+        enabled: options.relayEnabled === true,
+        mode,
+        url: options.relayUrl ?? null,
+        localPort: PEER_SYNC_RELAY_DEFAULT_PORT
+      })
     }
     this.certs = new BotCertStore(options.directory, { now: this.now, flushDelayMs: options.flushDelayMs })
     this.guardrails = new BotGuardrails(options.directory, { now: this.now, flushDelayMs: options.flushDelayMs })
@@ -327,15 +352,22 @@ export class PeerSyncService {
     const config = this.relayStore.get()
     return {
       enabled: config.enabled,
-      url: config.url,
+      mode: config.mode,
+      url: config.enabled ? (this.activeRelayUrl ?? this.configuredRelayUrl(config)) : null,
+      selfHostedUrl: config.url,
+      localPort: config.localPort,
       status: config.enabled ? this.relayStatus : 'off',
       error: config.enabled ? this.relayError : null
     }
   }
 
-  setRelay(enabled: boolean, url: string | null): PeerSyncStateView {
-    this.relayStore.save(enabled, url)
-    if (this.running) void this.enqueueRelay(() => this.syncRelay()).catch(() => undefined)
+  setRelay(config: PeerRelayConfig): PeerSyncStateView {
+    this.relayStore.save(config)
+    if (this.running) {
+      this.relayStatus = config.enabled ? 'connecting' : 'off'
+      this.relayError = null
+      void this.enqueueRelay(() => this.syncRelay()).catch(() => undefined)
+    }
     return this.publish()
   }
 
@@ -1569,18 +1601,69 @@ export class PeerSyncService {
     return this.relay
   }
 
+  private configuredRelayUrl(config = this.relayStore.get()): string | null {
+    if (config.mode === 'official') return this.options.officialRelayUrl ?? PEER_SYNC_OFFICIAL_RELAY_URL
+    if (config.mode === 'self-hosted') return config.url
+    return this.activeRelayUrl
+  }
+
+  private async startLocalRelay(localPort: number): Promise<string> {
+    const advertised = this.options.localRelayAdvertiseHost
+      ?? this.options.advertiseHosts?.[0]
+      ?? this.hosts[0]
+      ?? (this.options.allowLoopback === true ? '127.0.0.1' : undefined)
+    if (!advertised) throw new PeerSyncError('dial', 'Local relay needs a LAN or Tailscale address')
+    const bindHost = this.options.localRelayBindHost ?? (advertised.includes(':') ? '::' : '0.0.0.0')
+    const relay = new OpaqueRelay({
+      host: bindHost,
+      port: this.options.localRelayPort ?? localPort
+    })
+    try {
+      await relay.start()
+      const port = relay.port
+      if (port === null) throw new PeerSyncError('dial', 'Local relay did not bind a port')
+      const host = advertised.includes(':') ? `[${advertised}]` : advertised
+      const url = normalizeRelayUrl(`ws://${host}:${port}${RELAY_PATH}`).href
+      this.localRelay = relay
+      return url
+    } catch (error) {
+      await relay.stop().catch(() => undefined)
+      throw error
+    }
+  }
+
   private async syncRelay(): Promise<void> {
     await this.stopRelay()
     const config = this.relayStore.get()
-    if (!this.running || !config.enabled || !config.url) {
+    if (!this.running || !config.enabled) {
       this.relayStatus = 'off'
       this.relayError = null
       return
     }
+    let url: string | null
+    if (config.mode === 'local') {
+      try {
+        url = await this.startLocalRelay(config.localPort)
+      } catch (error) {
+        this.relayStatus = 'error'
+        this.relayError = error instanceof Error ? error.message : 'Local relay failed'
+        this.publish()
+        return
+      }
+    } else {
+      url = this.configuredRelayUrl(config)
+    }
+    if (!url) {
+      this.relayStatus = 'error'
+      this.relayError = 'Relay URL is required'
+      this.publish()
+      return
+    }
+    this.activeRelayUrl = url
     this.relayStatus = 'connecting'
     this.relayError = null
     const client = new RelayClient({
-      url: config.url,
+      url,
       identity: this.options.identity,
       now: this.now,
       allowLoopback: true,
@@ -1608,7 +1691,14 @@ export class PeerSyncService {
     const client = this.relay
     this.relay = null
     this.relayInbound.clear()
-    if (client) await client.stop()
+    const local = this.localRelay
+    this.localRelay = null
+    this.activeRelayUrl = null
+    try {
+      if (client) await client.stop()
+    } finally {
+      if (local) await local.stop()
+    }
     this.relayStatus = 'off'
     this.relayError = null
   }
@@ -1699,8 +1789,10 @@ export class PeerSyncService {
   }
 
   private maybeSendRelayHint(link: Link): void {
-    const url = this.relayStore.get().url
-    if (!url || !this.relayStore.get().enabled) return
+    const config = this.relayStore.get()
+    if (!config.enabled) return
+    const url = this.activeRelayUrl ?? this.configuredRelayUrl(config)
+    if (!url) return
     if (this.files.caps(link.peerId)?.includes('relay.v1') !== true) return
     try {
       this.writeFrame(link, { v: 1, type: 'relay.hint', url })

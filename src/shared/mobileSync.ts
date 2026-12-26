@@ -54,10 +54,10 @@ export const MOBILE_ALL_PLATFORM_IDS = [
   'orca',
   ...MOBILE_EXTENDED_PLATFORM_IDS,
   ...ACP_MOBILE_PLATFORM_IDS,
-  'openclaw'
+  'openclaw',
+  'rooter'
 ] as const satisfies readonly MobilePlatformId[]
 
-const LEGACY_PLATFORM_SET: ReadonlySet<MobilePlatformId> = new Set(MOBILE_LEGACY_PLATFORM_IDS)
 
 /** Platforms a client may safely decode in closed-enum fields, given its advertised capabilities. */
 export interface MobilePlatformCaps {
@@ -65,6 +65,7 @@ export interface MobilePlatformCaps {
   supportsExtendedPlatforms?: boolean
   supportsAcpPlatform?: boolean
   supportsOpenClawPlatform?: boolean
+  supportsDesktopChannels?: boolean
 }
 
 export function mobilePlatformsForCapabilities(capabilities: MobilePlatformCaps): ReadonlySet<MobilePlatformId> {
@@ -73,12 +74,18 @@ export function mobilePlatformsForCapabilities(capabilities: MobilePlatformCaps)
   if (capabilities.supportsExtendedPlatforms) for (const id of MOBILE_EXTENDED_PLATFORM_IDS) allowed.add(id)
   if (capabilities.supportsAcpPlatform) for (const id of ACP_MOBILE_PLATFORM_IDS) allowed.add(id)
   if (capabilities.supportsOpenClawPlatform) allowed.add('openclaw')
+  if (capabilities.supportsDesktopChannels) for (const id of DESKTOP_CHANNEL_MOBILE_PLATFORM_IDS) allowed.add(id)
   return allowed
 }
 
 export function hiddenMobilePlatforms(caps: MobilePlatformCaps): ReadonlySet<MobilePlatformId> {
-  const allowed = mobilePlatformsForCapabilities(caps)
-  return new Set(MOBILE_ALL_PLATFORM_IDS.filter((id) => !allowed.has(id)))
+  const hidden = new Set<MobilePlatformId>()
+  if (!caps.supportsOrcaPlatform) hidden.add('orca')
+  if (!caps.supportsAcpPlatform) for (const id of ACP_MOBILE_PLATFORM_IDS) hidden.add(id)
+  if (!caps.supportsOpenClawPlatform) hidden.add('openclaw')
+  if (!caps.supportsDesktopChannels) for (const id of DESKTOP_CHANNEL_MOBILE_PLATFORM_IDS) hidden.add(id)
+  if (caps.supportsExtendedPlatforms === false) for (const id of MOBILE_EXTENDED_PLATFORM_IDS) hidden.add(id)
+  return hidden
 }
 
 export function stripPlatformsFromMobileSnapshot(
@@ -470,6 +477,15 @@ export const MOBILE_SYNC_ACP_PLATFORM_CAPABILITY = 'acp-platform-v1' as const
 export const MOBILE_SYNC_OPENCLAW_PLATFORM_CAPABILITY = 'openclaw-platform-v1' as const
 
 /**
+ * Same contract for the desktop channels paired phones did not decode in older
+ * builds: Today and Rooter.
+ */
+export const MOBILE_SYNC_DESKTOP_CHANNELS_CAPABILITY = 'desktop-channels-v1' as const
+
+/** Platform ids gated by {@link MOBILE_SYNC_DESKTOP_CHANNELS_CAPABILITY}. */
+export const DESKTOP_CHANNEL_MOBILE_PLATFORM_IDS: readonly MobilePlatformId[] = ['today', 'rooter']
+
+/**
  * Advertised by companion builds that can create collaboration rooms on the
  * desktop (`POST /api/mobile/v1/rooms`). The desktop echoes its supported
  * server capabilities (`capabilities: ['room-create-v1']`) only to clients
@@ -755,7 +771,7 @@ export function stripUnsupportedPlatformsFromMobileSnapshot(
 export function stripOrcaFromMobileSnapshot(
   snapshot: MobileWorkspaceSnapshot
 ): MobileWorkspaceSnapshot {
-  return stripUnsupportedPlatformsFromMobileSnapshot(snapshot, LEGACY_PLATFORM_SET)
+  return stripUnsupportedPlatformsFromMobileSnapshot(snapshot, new Set(MOBILE_ALL_PLATFORM_IDS.filter((id) => id !== 'orca')))
 }
 
 function stripRoomMemoryFields(room: MobileSyncedRoom): MobileSyncedRoom {
@@ -1162,6 +1178,26 @@ export interface MobileRelayConfig {
   remotePort: number
   /** Public https origin whose /api/mobile/v1/* route proxies to remotePort. */
   publicUrl: string
+}
+
+/** Fixed Link relay used for phone remote access in this release. */
+export const LINK_MOBILE_RELAY_CONFIG: MobileRelayConfig = {
+  mode: 'server',
+  sshHost: 'steven-vps',
+  remotePort: 19480,
+  publicUrl: 'https://link.cn.com'
+}
+
+export function isLinkMobileRelayConfig(
+  config: Pick<MobileRelayConfig, 'mode' | 'sshHost' | 'remotePort' | 'publicUrl'> | null | undefined
+): boolean {
+  return Boolean(
+    config &&
+    config.mode === LINK_MOBILE_RELAY_CONFIG.mode &&
+    config.sshHost === LINK_MOBILE_RELAY_CONFIG.sshHost &&
+    config.remotePort === LINK_MOBILE_RELAY_CONFIG.remotePort &&
+    config.publicUrl === LINK_MOBILE_RELAY_CONFIG.publicUrl
+  )
 }
 
 export interface MobileRelayStatusView extends MobileRelayConfig {

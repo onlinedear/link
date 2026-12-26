@@ -75,7 +75,7 @@ function makeState(overrides: Partial<PeerSyncStateView> = {}): PeerSyncStateVie
       body: '建议把群组房间放进工作区列表',
       expiresAt: Date.now() + 60_000
     } as PeerSyncStateView['botApprovals'][number]],
-    relay: { enabled: false, url: null, status: 'off', error: null },
+    relay: { enabled: false, mode: 'official', url: null, selfHostedUrl: null, localPort: 38472, status: 'off', error: null },
     ...overrides
   }
 }

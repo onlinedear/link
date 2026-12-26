@@ -25,6 +25,10 @@ export const PEER_SYNC_CHANNELS = {
   listIsolatedBots: 'bothub:peer-sync:list-isolated-bots',
   setRelay: 'bothub:peer-sync:set-relay',
   clearRelay: 'bothub:peer-sync:clear-relay',
+  validateRelayUrl: 'bothub:peer-sync:validate-relay-url',
+  deployRelay: 'bothub:peer-sync:deploy-relay',
+  listRelayServers: 'bothub:peer-sync:list-relay-servers',
+  probeRelayServer: 'bothub:peer-sync:probe-relay-server',
   stateChanged: 'bothub:peer-sync:state-changed',
   inbound: 'bothub:peer-sync:inbound'
 } as const
@@ -120,6 +124,63 @@ export interface PeerRoomView {
   bots: readonly PeerRoomBotView[]
 }
 
+export const PEER_SYNC_OFFICIAL_RELAY_URL = 'wss://link.cn.com/peer-sync-relay/v1'
+export const PEER_SYNC_RELAY_DEFAULT_PORT = 38472
+
+export type PeerRelayMode = 'official' | 'local' | 'self-hosted'
+
+const RESERVED_RELAY_PORTS = new Set([19472, 38471])
+
+export function isValidPeerRelayPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1024 && port <= 65535 && !RESERVED_RELAY_PORTS.has(port)
+}
+
+export interface PeerRelayConfig {
+  enabled: boolean
+  mode: PeerRelayMode
+  /** Last saved self-hosted URL, kept when switching to another mode. */
+  url: string | null
+  /** Loopback/LAN port for the relay hosted by this desktop. */
+  localPort: number
+}
+
+export interface PeerRelayStateView {
+  enabled: boolean
+  mode: PeerRelayMode
+  /** Effective relay URL while enabled, or null when the relay is off. */
+  url: string | null
+  selfHostedUrl: string | null
+  localPort: number
+  status: 'off' | 'connecting' | 'registered' | 'error'
+  error: string | null
+}
+
+export type PeerRelayUrlValidation =
+  | { ok: true; url: string }
+  | { ok: false; error: string }
+
+export interface PeerRelayDeployRequest {
+  sshHost: string
+  domain: string
+  /** Server loopback port used by the mobile-sync SSH reverse tunnel. */
+  mobilePort?: number
+}
+
+export type PeerRelayDeployResult =
+  | { ok: true; url: string }
+  | { ok: false; error: string }
+
+export interface PeerRelayServer {
+  alias: string
+  host: string
+  user: string | null
+  port: number | null
+}
+
+export type PeerRelayServerProbeResult =
+  | { ok: true; arch: 'x64' | 'arm64'; privilege: 'root' | 'sudo'; caddy: 'installed' | 'installable' }
+  | { ok: false; error: string }
+
 export interface PeerSyncStateView {
   /** This desktop's own PeerSync identity fingerprint, or null when no identity is available. */
   peerId: string | null
@@ -137,12 +198,7 @@ export interface PeerSyncStateView {
   localBots: readonly PeerLocalBotView[]
   pendingBots: readonly PeerPendingBotView[]
   botApprovals: readonly PeerBotApprovalView[]
-  relay: {
-    enabled: boolean
-    url: string | null
-    status: 'off' | 'connecting' | 'registered' | 'error'
-    error: string | null
-  }
+  relay: PeerRelayStateView
 }
 
 export interface PeerInbound {
@@ -191,8 +247,12 @@ export interface PeerSyncBridge {
   denyBot(approvalId: string): Promise<PeerSyncStateView>
   recallBot(roomId: string, certId: string): Promise<PeerSyncStateView>
   revokeBotCert(roomId: string, certId: string): Promise<PeerSyncStateView>
-  setRelay(enabled: boolean, url: string | null): Promise<PeerSyncStateView>
+  setRelay(config: PeerRelayConfig): Promise<PeerSyncStateView>
   clearRelay(): Promise<PeerSyncStateView>
+  validateRelayUrl(url: string): Promise<PeerRelayUrlValidation>
+  deployRelay(request: PeerRelayDeployRequest): Promise<PeerRelayDeployResult>
+  listRelayServers(): Promise<PeerRelayServer[]>
+  probeRelayServer(sshHost: string): Promise<PeerRelayServerProbeResult>
   onStateChanged(listener: (state: PeerSyncStateView) => void): () => void
   onInbound(listener: (message: PeerInbound) => void): () => void
 }

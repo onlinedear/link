@@ -89,7 +89,13 @@ import {
   type MuseMainEvent,
   type UpdateStatusEvent
 } from '@shared/ipc'
-import { PEER_SYNC_CHANNELS, type PeerInbound, type PeerSyncStateView } from '@shared/peerSync'
+import {
+  PEER_SYNC_CHANNELS,
+  type PeerInbound,
+  type PeerRelayConfig,
+  type PeerRelayDeployRequest,
+  type PeerSyncStateView
+} from '@shared/peerSync'
 import { LINK_DEEP_LINK_CHANNELS, type LinkDeepLinkAction } from '@shared/linkDeepLink'
 import { KEEP_AWAKE_CHANNELS } from '@shared/keepAwake'
 import { LOGIN_ITEM_CHANNELS } from '@shared/loginItem'
@@ -551,8 +557,12 @@ const bridge: BotHubBridge = {
     denyBot: (approvalId) => ipcRenderer.invoke(PEER_SYNC_CHANNELS.denyBot, approvalId),
     recallBot: (roomId, certId) => ipcRenderer.invoke(PEER_SYNC_CHANNELS.recallBot, roomId, certId),
     revokeBotCert: (roomId, certId) => ipcRenderer.invoke(PEER_SYNC_CHANNELS.revokeBotCert, roomId, certId),
-    setRelay: (enabled, url) => ipcRenderer.invoke(PEER_SYNC_CHANNELS.setRelay, enabled, url),
+    setRelay: (config: PeerRelayConfig) => ipcRenderer.invoke(PEER_SYNC_CHANNELS.setRelay, config),
     clearRelay: () => ipcRenderer.invoke(PEER_SYNC_CHANNELS.clearRelay),
+    validateRelayUrl: (url: string) => ipcRenderer.invoke(PEER_SYNC_CHANNELS.validateRelayUrl, url),
+    deployRelay: (request: PeerRelayDeployRequest) => ipcRenderer.invoke(PEER_SYNC_CHANNELS.deployRelay, request),
+    listRelayServers: () => ipcRenderer.invoke(PEER_SYNC_CHANNELS.listRelayServers),
+    probeRelayServer: (sshHost: string) => ipcRenderer.invoke(PEER_SYNC_CHANNELS.probeRelayServer, sshHost),
     onStateChanged: (listener) => {
       const handler = (_event: unknown, payload: PeerSyncStateView) => listener(payload)
       ipcRenderer.on(PEER_SYNC_CHANNELS.stateChanged, handler)

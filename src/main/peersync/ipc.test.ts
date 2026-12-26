@@ -42,15 +42,43 @@ it('rejects a sender that is not the desktop window main frame', async () => {
   await expect(fixture.handle.get(PEER_SYNC_CHANNELS.getState)!({ sender, senderFrame: {} })).rejects.toThrow(
     'Desktop window required'
   )
-  await expect(fixture.handle.get(PEER_SYNC_CHANNELS.setRelay)!({ sender, senderFrame: {} }, true, 'wss://relay.example/peer-sync-relay/v1')).rejects.toThrow(
+  await expect(fixture.handle.get(PEER_SYNC_CHANNELS.setRelay)!({ sender, senderFrame: {} }, {
+    enabled: true,
+    mode: 'self-hosted',
+    url: 'wss://relay.example/peer-sync-relay/v1',
+    localPort: 38472
+  })).rejects.toThrow(
     'Desktop window required'
   )
   await expect(fixture.handle.get(PEER_SYNC_CHANNELS.clearRelay)!({ sender, senderFrame: {} })).rejects.toThrow(
     'Desktop window required'
   )
+  await expect(fixture.handle.get(PEER_SYNC_CHANNELS.deployRelay)!({ sender, senderFrame: {} }, {
+    sshHost: 'my-vps',
+    domain: 'relay.example.com'
+  })).rejects.toThrow('Desktop window required')
+  await expect(fixture.handle.get(PEER_SYNC_CHANNELS.listRelayServers)!({ sender, senderFrame: {} })).rejects.toThrow(
+    'Desktop window required'
+  )
+  await expect(fixture.handle.get(PEER_SYNC_CHANNELS.probeRelayServer)!({ sender, senderFrame: {} }, 'my-vps')).rejects.toThrow(
+    'Desktop window required'
+  )
   await expect(fixture.handle.get(PEER_SYNC_CHANNELS.listIsolatedBots)!({ sender, senderFrame: {} })).rejects.toThrow(
     'Desktop window required'
   )
+})
+
+it('validates self-hosted relay URLs', async () => {
+  const mainFrame = {}
+  const sender = { mainFrame, send: () => undefined, isDestroyed: () => false }
+  fixture.windows = [{ isDestroyed: () => false, webContents: sender }]
+  const validate = fixture.handle.get(PEER_SYNC_CHANNELS.validateRelayUrl)!
+  expect(await validate({ sender, senderFrame: mainFrame }, 'wss://relay.example.com')).toEqual({
+    ok: true,
+    url: 'wss://relay.example.com/peer-sync-relay/v1'
+  })
+  expect(await validate({ sender, senderFrame: mainFrame }, 'ws://relay.example.com/peer-sync-relay/v1')).toMatchObject({ ok: false })
+  expect(await validate({ sender, senderFrame: mainFrame }, '')).toEqual({ ok: false, error: 'Relay URL is required' })
 })
 
 it('stays disabled when the OS keychain cannot store the identity', async () => {

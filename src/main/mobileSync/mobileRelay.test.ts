@@ -13,6 +13,7 @@ import {
   saveRelayConfig
 } from './mobileRelay'
 import { discoverPairingHosts } from './mobileSyncServer'
+import { LINK_MOBILE_RELAY_CONFIG, isLinkMobileRelayConfig } from '@shared/mobileSync'
 
 const SERVER = { mode: 'server' as const, sshHost: 'my-vps', remotePort: 19480, publicUrl: 'https://link.example.com' }
 
@@ -28,6 +29,12 @@ class FakeChild extends EventEmitter {
 }
 
 describe('relay config', () => {
+  it('recognizes the fixed Link mobile relay profile', () => {
+    expect(isLinkMobileRelayConfig(LINK_MOBILE_RELAY_CONFIG)).toBe(true)
+    expect(isLinkMobileRelayConfig({ ...LINK_MOBILE_RELAY_CONFIG, sshHost: 'another-vps' })).toBe(false)
+    expect(isLinkMobileRelayConfig({ ...LINK_MOBILE_RELAY_CONFIG, mode: 'lan' })).toBe(false)
+  })
+
   it('accepts ssh aliases and user@host, rejects option-like or spaced hosts', () => {
     expect(isValidSshHost('steven-vps')).toBe(true)
     expect(isValidSshHost('root@38.14.254.60')).toBe(true)
@@ -131,6 +138,34 @@ describe('MobileRelayTunnel', () => {
     const calls = fetchImpl.mock.calls.length
     await vi.advanceTimersByTimeAsync(120_000)
     expect(fetchImpl.mock.calls.length).toBe(calls) // stops once verified
+  })
+
+  it('ignores a late verification result from a replaced configuration', async () => {
+    let resolveFirst!: (value: { ok: boolean; status: number }) => void
+    const first = new Promise<{ ok: boolean; status: number }>((resolve) => {
+      resolveFirst = resolve
+    })
+    const children: FakeChild[] = []
+    const spawnImpl = vi.fn(() => {
+      const child = new FakeChild()
+      children.push(child)
+      return child as unknown as ChildProcess
+    })
+    const fetchImpl = vi.fn()
+      .mockImplementationOnce(() => first)
+      .mockResolvedValue({ ok: true, status: 200 })
+    const tunnel = new MobileRelayTunnel({ spawnImpl, fetchImpl })
+
+    tunnel.configure(SERVER, 19472)
+    await vi.advanceTimersByTimeAsync(3_100)
+    tunnel.configure({ ...SERVER, publicUrl: 'https://next.example.com' }, 19472)
+    await vi.advanceTimersByTimeAsync(3_100)
+    expect(tunnel.view()).toMatchObject({ status: 'up', verified: true, error: undefined })
+
+    resolveFirst({ ok: false, status: 502 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(tunnel.view()).toMatchObject({ status: 'up', verified: true, error: undefined })
+    expect(children[0].killed).toBe(true)
   })
 
   it('surfaces ssh stderr and retries with backoff after the process exits', async () => {

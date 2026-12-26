@@ -9,7 +9,7 @@ import { cn } from '@/lib/cn'
 import { formatDayLabel } from '@/lib/format'
 import { useDsBotSecretsStore } from '@/store/dsBotSecretsStore'
 import type { Bot, BotAccount, ChatMessage } from '@/types'
-import { MessageBubble } from './MessageBubble'
+import { MessageBubble, mergeConsecutiveToolOnlyMessages } from './MessageBubble'
 import { TypingIndicator } from './TypingIndicator'
 import { plural, useT } from '@/lib/i18n'
 
@@ -178,6 +178,12 @@ function Transcript({ bot, messages, accounts, typing, onRetry }: MessageListPro
     () => planDsBotSecretPlacements(bot, visibleMessages, secretsView?.requests),
     [bot, visibleMessages, secretsView?.requests]
   )
+  const hasSecretPlacements =
+    secretPlacements.byToolCallId.size > 0 || secretPlacements.afterMessageId.size > 0
+  const displayMessages = useMemo(
+    () => (hasSecretPlacements ? visibleMessages : mergeConsecutiveToolOnlyMessages(visibleMessages)),
+    [hasSecretPlacements, visibleMessages]
+  )
   const runMetaById = useRef(new Map<string, RunMeta>())
   const dayStartCache = useRef(new Map<number, number>())
   const previous = useRef({ lastMessage, count: messages.length })
@@ -325,10 +331,10 @@ function Transcript({ bot, messages, accounts, typing, onRetry }: MessageListPro
               </button>
             </li>
           )}
-          {visibleMessages.map((message, index) => {
+          {displayMessages.map((message, index) => {
             const currentMeta = metaFor(message)!
-            const prevMeta = metaFor(visibleMessages[index - 1])
-            const nextMeta = metaFor(visibleMessages[index + 1])
+            const prevMeta = metaFor(displayMessages[index - 1])
+            const nextMeta = metaFor(displayMessages[index + 1])
             const newDay = !prevMeta || prevMeta.dayStart !== currentMeta.dayStart
 
             return (

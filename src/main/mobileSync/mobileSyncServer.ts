@@ -22,6 +22,7 @@ import {
   MOBILE_SYNC_DECISIONS_CAPABILITY,
   MOBILE_SYNC_EXTENDED_PLATFORMS_CAPABILITY,
   MOBILE_SYNC_LIVE_RUNS_CAPABILITY,
+  MOBILE_SYNC_DESKTOP_CHANNELS_CAPABILITY,
   MOBILE_SYNC_ORCA_PLATFORM_CAPABILITY,
   MOBILE_SYNC_ACP_PLATFORM_CAPABILITY,
   MOBILE_SYNC_OPENCLAW_PLATFORM_CAPABILITY,
@@ -136,6 +137,8 @@ interface ClientSocket {
   supportsOpenClawPlatform: boolean
   /** Advertised `room-memory-v1`: receives compact `room.memory` and `room.promptBudget`. */
   supportsRoomMemory: boolean
+  /** Advertised `desktop-channels-v1`: decodes `'today'` / `'rooter'`; same rules as ACP. */
+  supportsDesktopChannels: boolean
   /** Advertised `room-create-v1`: receives desktop server capabilities in snapshots. */
   supportsRoomCreate: boolean
   /** Advertised `decisions-v1`: receives unified decisions and enriched approval option metadata. */
@@ -152,6 +155,7 @@ interface ClientPayloadCapabilities {
   supportsExtendedPlatforms?: boolean
   supportsAcpPlatform?: boolean
   supportsOpenClawPlatform?: boolean
+  supportsDesktopChannels?: boolean
   supportsRoomMemory?: boolean
   supportsDecisions?: boolean
   supportsSecretInput?: boolean
@@ -597,6 +601,7 @@ export class MobileSyncServer {
             supportsExtendedPlatforms: caps.has(MOBILE_SYNC_EXTENDED_PLATFORMS_CAPABILITY),
             supportsAcpPlatform: caps.has(MOBILE_SYNC_ACP_PLATFORM_CAPABILITY),
             supportsOpenClawPlatform: caps.has(MOBILE_SYNC_OPENCLAW_PLATFORM_CAPABILITY),
+            supportsDesktopChannels: caps.has(MOBILE_SYNC_DESKTOP_CHANNELS_CAPABILITY),
             supportsRoomMemory: caps.has(MOBILE_SYNC_ROOM_MEMORY_CAPABILITY),
             supportsRoomCreate: caps.has(MOBILE_SYNC_ROOM_CREATE_CAPABILITY),
             supportsDecisions: caps.has(MOBILE_SYNC_DECISIONS_CAPABILITY),
@@ -1157,13 +1162,14 @@ export class MobileSyncServer {
       supportsExtendedPlatforms = false,
       supportsAcpPlatform = false,
       supportsOpenClawPlatform = false,
+      supportsDesktopChannels = false,
       supportsRoomMemory = false,
       supportsDecisions = false,
       supportsSecretInput = false,
       supportsLiveRuns = false
     } = capabilities
     const allPlatforms =
-      supportsOrcaPlatform && supportsExtendedPlatforms && supportsAcpPlatform && supportsOpenClawPlatform
+      supportsOrcaPlatform && supportsExtendedPlatforms && supportsAcpPlatform && supportsOpenClawPlatform && supportsDesktopChannels
     if (
       allPlatforms &&
       supportsRoomMemory &&
@@ -1174,7 +1180,7 @@ export class MobileSyncServer {
       return source
     }
     const kind = JSON.stringify([
-      supportsOrcaPlatform, supportsExtendedPlatforms, supportsAcpPlatform, supportsOpenClawPlatform,
+      supportsOrcaPlatform, supportsExtendedPlatforms, supportsAcpPlatform, supportsOpenClawPlatform, supportsDesktopChannels,
       supportsRoomMemory, supportsDecisions, supportsSecretInput, supportsLiveRuns
     ])
     const cached = this.filteredSnapshotCache.get(kind)
@@ -1183,7 +1189,7 @@ export class MobileSyncServer {
       ? source
       : stripUnsupportedPlatformsFromMobileSnapshot(
           source,
-          mobilePlatformsForCapabilities({ supportsOrcaPlatform, supportsExtendedPlatforms, supportsAcpPlatform, supportsOpenClawPlatform })
+          mobilePlatformsForCapabilities({ supportsOrcaPlatform, supportsExtendedPlatforms, supportsAcpPlatform, supportsOpenClawPlatform, supportsDesktopChannels })
         )
     if (!supportsDecisions) filtered = stripDecisionsFromMobileSnapshot(filtered)
     else if (!supportsSecretInput) filtered = stripSecretInputFromMobileSnapshot(filtered)
@@ -1210,9 +1216,12 @@ export class MobileSyncServer {
 
   /** Patches are only safe when the client decodes every gated platform (Orca + extended). */
   private clientAcceptsPatches(client: ClientSocket): boolean {
-    if (!client.supportsSnapshotPatch || !client.supportsOrcaPlatform || !client.supportsExtendedPlatforms) return false
+    if (!client.supportsSnapshotPatch || !client.supportsOrcaPlatform) return false
+    if (!client.supportsExtendedPlatforms && this.snapshotHasPlatformEntries(['qwen', 'doubao', 'gemini', 'gemini-web'])) return false
     if (!client.supportsAcpPlatform && this.snapshotHasPlatformEntries(['kiro', 'claude-code'])) return false
     if (!client.supportsOpenClawPlatform && this.snapshotHasPlatformEntries(['openclaw'])) return false
+    if (!client.supportsDesktopChannels && this.snapshotHasPlatformEntries(['rooter'])) return false
+    if (!client.supportsDesktopChannels && !client.supportsExtendedPlatforms && this.snapshotHasPlatformEntries(['today'])) return false
     return true
   }
 
@@ -1459,6 +1468,7 @@ export class MobileSyncServer {
       supportsAcpPlatform?: boolean
       supportsOpenClawPlatform?: boolean
       supportsRoomMemory?: boolean
+      supportsDesktopChannels?: boolean
       supportsRoomCreate?: boolean
       supportsDecisions?: boolean
       supportsSecretInput?: boolean
@@ -1476,6 +1486,7 @@ export class MobileSyncServer {
       supportsAcpPlatform: Boolean(capabilities.supportsAcpPlatform),
       supportsOpenClawPlatform: Boolean(capabilities.supportsOpenClawPlatform),
       supportsRoomMemory: Boolean(capabilities.supportsRoomMemory),
+      supportsDesktopChannels: Boolean(capabilities.supportsDesktopChannels),
       supportsRoomCreate: Boolean(capabilities.supportsRoomCreate),
       supportsDecisions: Boolean(capabilities.supportsDecisions),
       supportsSecretInput: Boolean(capabilities.supportsDecisions && capabilities.supportsSecretInput),
@@ -1545,6 +1556,13 @@ export class MobileSyncServer {
             !client.supportsRoomMemory
           ) {
             client.supportsRoomMemory = true
+            upgraded = true
+          }
+          if (
+            msg.capabilities.includes(MOBILE_SYNC_DESKTOP_CHANNELS_CAPABILITY) &&
+            !client.supportsDesktopChannels
+          ) {
+            client.supportsDesktopChannels = true
             upgraded = true
           }
           if (
@@ -1701,6 +1719,8 @@ export class MobileSyncServer {
 
       if (method === 'GET' && pathname === '/api/mobile/v1/ping') {
         const pingCaps = parseCapabilities(searchParams.get('caps'))
+        const supportsDecisions = pingCaps.has(MOBILE_SYNC_DECISIONS_CAPABILITY)
+        const supportsSecretInput = supportsDecisions && pingCaps.has(MOBILE_SYNC_SECRET_INPUT_CAPABILITY)
         sendJson(res, 200, {
           ok: true,
           app: 'botark',
@@ -1709,7 +1729,8 @@ export class MobileSyncServer {
           fp: this.pairKey ? fingerprintFromKey(this.pairKey) : '',
           capabilities: [
             MOBILE_SYNC_ROOM_CREATE_CAPABILITY,
-            ...(pingCaps.has(MOBILE_SYNC_DECISIONS_CAPABILITY) ? [MOBILE_SYNC_DECISIONS_CAPABILITY] : [])
+            ...(supportsDecisions ? [MOBILE_SYNC_DECISIONS_CAPABILITY] : []),
+            ...(supportsSecretInput ? [MOBILE_SYNC_SECRET_INPUT_CAPABILITY] : [])
           ]
         })
         return
@@ -1801,6 +1822,7 @@ export class MobileSyncServer {
             supportsExtendedPlatforms: pairCaps.has(MOBILE_SYNC_EXTENDED_PLATFORMS_CAPABILITY),
             supportsAcpPlatform: pairCaps.has(MOBILE_SYNC_ACP_PLATFORM_CAPABILITY),
             supportsOpenClawPlatform: pairCaps.has(MOBILE_SYNC_OPENCLAW_PLATFORM_CAPABILITY),
+            supportsDesktopChannels: pairCaps.has(MOBILE_SYNC_DESKTOP_CHANNELS_CAPABILITY),
             supportsRoomMemory: pairCaps.has(MOBILE_SYNC_ROOM_MEMORY_CAPABILITY),
             supportsDecisions: pairCaps.has(MOBILE_SYNC_DECISIONS_CAPABILITY),
             supportsSecretInput: pairCaps.has(MOBILE_SYNC_SECRET_INPUT_CAPABILITY),

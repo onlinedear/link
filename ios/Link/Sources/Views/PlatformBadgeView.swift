@@ -56,6 +56,17 @@ enum ArkTheme {
     static let prismAmber = Color(red: 0.98, green: 0.64, blue: 0.20)
     static let prismTeal = Color(red: 0.12, green: 0.76, blue: 0.68)
 
+    /// Shared ambient top glow used by the four root tabs.
+    static let pageGlow = LinearGradient(
+        colors: [
+            prismBlue.opacity(0.06),
+            prismViolet.opacity(0.03),
+            .clear
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+    )
+
     static let cardShadow = Color(red: 0.11, green: 0.10, blue: 0.09).opacity(0.05)
 }
 
@@ -102,6 +113,7 @@ extension PlatformId {
         case .today: return Color(red: 0.357, green: 0.576, blue: 0.941) // #5B93F0
         case .gemini: return Color(red: 0.337, green: 0.518, blue: 0.820) // #5684D1
         case .geminiWeb: return Color(red: 0.569, green: 0.408, blue: 0.753) // #9168C0
+        case .rooter: return Color(red: 0.90, green: 0.22, blue: 0.18)
         }
     }
 }
@@ -159,7 +171,7 @@ struct PlatformIconView: View {
 
 struct BotAvatarView: View {
     let bot: SyncedBot
-    let status: ConnectionStatus
+    var status: ConnectionStatus? = nil
     var size: CGFloat = 40
 
     var body: some View {
@@ -172,14 +184,16 @@ struct BotAvatarView: View {
                         .strokeBorder(ArkTheme.hairline, lineWidth: 0.8)
                 )
 
-            Circle()
-                .fill(status.dotColor)
-                .frame(width: max(8.5, size * 0.22), height: max(8.5, size * 0.22))
-                .overlay(
-                    Circle()
-                        .stroke(ArkTheme.surface, lineWidth: 1.8)
-                )
-                .offset(x: 1.5, y: 1.5)
+            if let status {
+                Circle()
+                    .fill(status.dotColor)
+                    .frame(width: max(8.5, size * 0.22), height: max(8.5, size * 0.22))
+                    .overlay(
+                        Circle()
+                            .stroke(ArkTheme.surface, lineWidth: 1.8)
+                    )
+                    .offset(x: 1.5, y: 1.5)
+            }
         }
     }
 

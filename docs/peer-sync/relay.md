@@ -1,8 +1,20 @@
-# Self-hosted PeerSync micro-relay
+# PeerSync micro-relay
 
-Optional. Off by default. There is no BotArk-hosted relay.
+Optional. Off by default. Direct LAN / Tailscale stays primary.
 
 The process forwards opaque Noise frames between two desktops that cannot open a direct LAN or Tailscale socket. It does not create accounts, does not hold a vault, and does not write messages to disk.
+
+## Modes
+
+Settings → **中转** shows one **连接线路** card shared by computer link and phone remote access:
+
+- **Link 官方中转** — the default. Computer link uses `wss://link.cn.com/peer-sync-relay/v1`; phone remote access uses Link's official server (`https://link.cn.com`) through a fixed managed tunnel. Neither address is editable in the UI.
+- **这台电脑当中转** — starts the same opaque relay inside Link on port `38472` by default (configurable from `1024` to `65535`, excluding the mobile sync port `19472` and direct PeerSync port `38471`) and advertises this computer's LAN or Tailscale address. Phone remote access then uses a direct connection only.
+- **我的服务器** — appears after a successful deployment and routes both computer link and phone remote access through the deployed HTTPS server.
+
+**部署到我的服务器** opens a three-step dialog: choose a server, deploy, then finish. The server list comes from `~/.ssh/config`; a manual `user@host` is also available. Selecting a server runs a read-only preflight check (Linux, x64/arm64, systemd, root or passwordless sudo, Caddy or a supported package manager). Deployment then asks for a public domain already pointed at the server, installs a private Node.js runtime, the relay systemd service, and Caddy with automatic HTTPS, configures both `/peer-sync-relay/v1` and `/api/mobile/v1/*`, verifies the endpoint, and switches the active line. The server needs TCP 80/443 open.
+
+Relay is only used when direct LAN / Tailscale dialing cannot reach the other desktop.
 
 ## Run
 
@@ -22,6 +34,7 @@ HOST=127.0.0.1 PORT=38472 npm run peer-sync-relay
 | `RELAY_IP_CONNECTION_CAP` | `8` | Concurrent connections per IP |
 | `RELAY_HANDSHAKE_TIMEOUT_MS` | `10000` | Registration timeout |
 | `RELAY_IDLE_TIMEOUT_MS` | `120000` | Idle disconnect |
+| `RELAY_TRUST_PROXY` | off | Trust `X-Forwarded-For` from a loopback reverse proxy |
 
 `--host` and `--port` override the environment. `--help` prints this list. The npm script loads the TypeScript sources through Node's strip-only TypeScript support so the relay can run without a separate compile step.
 
@@ -29,9 +42,9 @@ Put TLS in front of a remote relay (`wss://`). Plain `ws://` is accepted by the 
 
 ## Desktop
 
-Settings → Peer Sync → **Self-Hosted Relay (Optional)**. Paste the relay URL, enable it, and save. Both desktops need the same relay if direct dialing cannot reach the other side. Direct LAN / Tailscale stays primary.
+Settings → **中转**. Selecting a line applies it immediately. Both desktops need to reach the same relay if direct dialing cannot reach the other side. Direct LAN / Tailscale stays primary.
 
-The relay URL is stored in `userData/peer-sync/relay.json` with mode `0600`. Clearing the setting turns the relay off.
+The mode and last self-hosted URL are stored in `userData/peer-sync/relay.json` with mode `0600`. Clearing the setting turns the relay off. Existing v1 relay files migrate automatically.
 
 ## What the relay sees
 

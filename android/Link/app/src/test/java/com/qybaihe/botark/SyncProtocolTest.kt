@@ -279,7 +279,16 @@ class SyncProtocolTest {
         assertEquals("https://gemini.google.com", PlatformId.GEMINI_WEB.defaultHomeUrl)
         // These wire IDs come from desktop snapshots or standalone web login, not the add-bot picker.
         assertEquals(
-            listOf(PlatformId.ANTIGRAVITY, PlatformId.META_MUSE, PlatformId.GROK, PlatformId.DOT, PlatformId.HARK, PlatformId.CUE, PlatformId.HERMES),
+            listOf(
+                PlatformId.ANTIGRAVITY,
+                PlatformId.META_MUSE,
+                PlatformId.GROK,
+                PlatformId.DOT,
+                PlatformId.HARK,
+                PlatformId.CUE,
+                PlatformId.HERMES,
+                PlatformId.OPENCLAW
+            ),
             PlatformId.pickerOrder
         )
     }

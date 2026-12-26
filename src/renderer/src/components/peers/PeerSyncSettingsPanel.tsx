@@ -1,23 +1,19 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { getBridge } from '@/lib/bridge'
 import { useT } from '@/lib/i18n'
 import { usePeerSyncState } from '@/services/peerSyncBridge'
+import { useBotStore } from '@/store/botStore'
+import { PEER_SYNC_OFFICIAL_RELAY_URL, type PeerRelayStateView } from '@shared/peerSync'
 import { PeerInviteCard } from './PeerInviteCard'
 
-/** Settings tab beside mobile sync. The QR is a peer invite, not a phone pairing code. */
+/** Settings tab beside mobile sync. Relay settings live in the shared Relay tab. */
 export function PeerSyncSettingsPanel() {
   const tr = useT()
   const state = usePeerSyncState()
+  const setSettingsOpen = useBotStore((s) => s.setSettingsOpen)
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
-  const [relayUrl, setRelayUrl] = useState('')
-  const [relayEnabled, setRelayEnabled] = useState(false)
-  const [relayBusy, setRelayBusy] = useState(false)
-  useEffect(() => {
-    setRelayUrl(state?.relay.url ?? '')
-    setRelayEnabled(state?.relay.enabled === true)
-  }, [state?.relay.url, state?.relay.enabled])
   const sync = getBridge()?.peerSync
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true)
@@ -30,26 +26,21 @@ export function PeerSyncSettingsPanel() {
       setBusy(false)
     }
   }
-  const runRelay = (action: () => Promise<unknown>) => {
-    setRelayBusy(true)
-    setError(undefined)
-    void action().catch((err: unknown) => {
-      setError(err instanceof Error ? err.message : String(err))
-    }).finally(() => {
-      setRelayBusy(false)
-    })
-  }
+  const relay = state?.relay
+  const relaySummary = relay?.enabled
+    ? `${relayModeLabel(tr, relay)} · ${relayStatusLabel(tr, relay.status)}`
+    : tr('Relay off')
   return (
     <section className="space-y-4">
       <div>
-        <h2 className="text-[18px] font-semibold text-ink">{tr('Peer Sync')}</h2>
+        <h2 className="text-[18px] font-semibold text-ink">{tr('Computer link')}</h2>
         <p className="mt-1 max-w-xl text-[13px] text-ink-secondary">
           {tr('Pair another Link desktop on your LAN or Tailscale network. Human messages stay on that direct socket. Platform logins never leave this machine.')}
         </p>
       </div>
       {state?.disabledReason && (
         <p className="rounded-xl border border-status-error/25 bg-status-error/8 px-3 py-2 text-[13px] text-status-error">
-          {state.disabledReason} {tr('PeerSync stays disabled until the OS keychain can store the identity. There is no plaintext key file.')}
+          {state.disabledReason} {tr('Computer link stays disabled until the OS keychain can store the identity. There is no plaintext key file.')}
         </p>
       )}
       <div className="flex flex-wrap gap-2">
@@ -62,7 +53,7 @@ export function PeerSyncSettingsPanel() {
       </div>
       {state?.running && (
         <p className="text-[12px] text-ink-secondary">
-          {state.hosts.length > 0 ? state.hosts.join(', ') : tr('No private LAN or Tailscale address is available. PeerSync will not listen on all interfaces.')}
+          {state.hosts.length > 0 ? state.hosts.join(', ') : tr('No private LAN or Tailscale address is available. Computer link will not listen on all interfaces.')}
           {state.port ? `:${state.port}` : ''}
         </p>
       )}
@@ -87,47 +78,12 @@ export function PeerSyncSettingsPanel() {
           </li>
         ))}
       </ul>
-      <div className="space-y-3 rounded-xl border border-line px-3 py-3">
-        <div className="flex items-center justify-between gap-3">
-          <h3 className="text-[14px] font-semibold text-ink">{tr('Self-Hosted Relay (Optional)')}</h3>
-          <span className="rounded-full bg-hover px-2 py-0.5 text-[11px] text-ink-secondary">{relayStatusLabel(tr, state?.relay.status ?? 'off')}</span>
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-line px-3 py-3">
+        <div>
+          <div className="text-[13px] font-medium text-ink">{tr('Computer link relay')}</div>
+          <div className="text-[12px] text-ink-secondary">{relaySummary}</div>
         </div>
-        <p className="text-[12px] text-ink-secondary">
-          {tr('Use a self-hosted relay only when direct LAN or Tailscale dialing cannot reach the other desktop. The relay forwards ciphertext and never stores messages.')}
-        </p>
-        <label className="flex items-center gap-2 text-[13px] text-ink">
-          <input
-            type="checkbox"
-            checked={relayEnabled}
-            disabled={relayBusy || !sync || Boolean(state?.disabledReason)}
-            onChange={(event) => setRelayEnabled(event.target.checked)}
-          />
-          {tr('Enable relay')}
-        </label>
-        <input
-          className="w-full rounded-xl border border-line bg-transparent px-3 py-2 text-[13px] text-ink"
-          value={relayUrl}
-          disabled={relayBusy || !sync || Boolean(state?.disabledReason)}
-          placeholder="wss://relay.example:38472/peer-sync-relay/v1"
-          onChange={(event) => setRelayUrl(event.target.value)}
-        />
-        {state?.relay.error && <p className="text-[12px] text-status-error">{state.relay.error}</p>}
-        <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            disabled={relayBusy || !sync || Boolean(state?.disabledReason)}
-            onClick={() => sync && runRelay(() => sync.setRelay(relayEnabled, relayUrl.trim() === '' ? null : relayUrl.trim()))}
-          >
-            {tr('Save')}
-          </Button>
-          <Button
-            size="sm"
-            disabled={relayBusy || !sync || Boolean(state?.disabledReason)}
-            onClick={() => sync && runRelay(() => sync.clearRelay())}
-          >
-            {tr('Clear')}
-          </Button>
-        </div>
+        <Button size="sm" onClick={() => setSettingsOpen(true, 'relay')}>{tr('Manage relay')}</Button>
       </div>
       {error && <p className="text-[12px] text-status-error">{error}</p>}
     </section>
@@ -138,6 +94,14 @@ function peerStatusLabel(tr: (text: string) => string, status: 'pending' | 'pair
   if (status === 'pending') return tr('Pending')
   if (status === 'paired') return tr('Paired')
   return tr('Revoked')
+}
+
+function relayModeLabel(tr: (text: string) => string, relay: PeerRelayStateView): string {
+  if (relay.mode === 'official' || (relay.mode === 'self-hosted' && relay.selfHostedUrl === PEER_SYNC_OFFICIAL_RELAY_URL)) {
+    return tr('Link relay')
+  }
+  if (relay.mode === 'local') return tr('This computer')
+  return tr('Self-hosted URL')
 }
 
 function relayStatusLabel(tr: (text: string) => string, status: 'off' | 'connecting' | 'registered' | 'error'): string {

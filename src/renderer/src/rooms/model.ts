@@ -128,8 +128,6 @@ export interface CollabRoom {
   finalId?: string
   createdAt?: number
   todos?: RoomTodo[]
-  /** Scheduled tasks (rooms/schedules.ts). */
-  schedules?: import('./schedules').RoomSchedule[]
   /** Bounded local memory covering earlier turns beyond the raw recent window. */
   memory?: RoomMemory
   /** Nightly memory curation by a local agent (rooms/memoryCuration.ts). */

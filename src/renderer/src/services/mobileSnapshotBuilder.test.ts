@@ -366,6 +366,9 @@ describe('createMobileSnapshotBuilder', () => {
     expect(isDesktopOnlyMobilePlatform('gemini')).toBe(true)
     expect(isDesktopOnlyMobilePlatform('kiro')).toBe(false)
     expect(isDesktopOnlyMobilePlatform('claude-code')).toBe(false)
+    expect(isDesktopOnlyMobilePlatform('today')).toBe(false)
+    expect(isDesktopOnlyMobilePlatform('rooter')).toBe(false)
+
     useBotStore.setState((s) => ({
       accounts: {
         ...s.accounts,
@@ -440,6 +443,47 @@ describe('createMobileSnapshotBuilder', () => {
     expect(orcaOnly.rooms?.[0]?.members.find((m) => m.botId === 'bot_gem')?.platformId).toBeUndefined()
     expect(orcaOnly.rooms?.[0]?.members.find((m) => m.botId === 'bot_qwen')?.platformId).toBeUndefined()
     expect(orcaOnly.rooms?.[0]?.members.find((m) => m.botId === 'bot_orca')?.platformId).toBe('orca')
+  })
+
+  it('syncs Today and Rooter bots, accounts, messages and avatars', () => {
+    useBotStore.setState((s) => ({
+      accounts: {
+        ...s.accounts,
+        acc_today: { id: 'acc_today', platformId: 'today', displayName: 'ToDay', handle: '', status: 'online' },
+        acc_rooter: { id: 'acc_rooter', platformId: 'rooter', displayName: 'Rooter', handle: '', status: 'online' }
+      },
+      bots: [
+        ...s.bots,
+        {
+          id: 'bot_today', name: 'ToDay', emoji: '☀️', description: '', platformId: 'today', groupId: 'grp',
+          accountIds: ['acc_today'], activeAccountId: 'acc_today', memory: [], notes: '', createdAt: 1, unread: 0
+        },
+        {
+          id: 'bot_rooter', name: 'Rooter', emoji: '🤖', avatar: `data:image/png;base64,${IMAGE_B64}`,
+          description: '', platformId: 'rooter', groupId: 'grp', accountIds: ['acc_rooter'],
+          activeAccountId: 'acc_rooter', memory: [], notes: '', createdAt: 1, unread: 0
+        }
+      ],
+      messages: {
+        ...s.messages,
+        bot_today: [{ id: 'td1', botId: 'bot_today', accountId: 'acc_today', role: 'bot', text: 'From Today', createdAt: 700 }],
+        bot_rooter: [{ id: 'rt1', botId: 'bot_rooter', accountId: 'acc_rooter', role: 'bot', text: 'From Rooter', createdAt: 701 }]
+      },
+      selectedBotId: 'bot_rooter'
+    }))
+
+    const snapshot = createMobileSnapshotBuilder()(undefined, {})
+    expect(snapshot).toEqual(buildReferenceSnapshot({}))
+    expect(snapshot.bots.find((bot) => bot.id === 'bot_today')).toMatchObject({ platformId: 'today', emoji: '☀️' })
+    expect(snapshot.bots.find((bot) => bot.id === 'bot_rooter')).toMatchObject({
+      platformId: 'rooter',
+      avatar: `data:image/png;base64,${IMAGE_B64}`
+    })
+    expect(snapshot.accounts['acc_today']).toMatchObject({ platformId: 'today', status: 'online' })
+    expect(snapshot.accounts['acc_rooter']).toMatchObject({ platformId: 'rooter', status: 'online' })
+    expect(snapshot.messages['bot_today']?.[0]?.text).toBe('From Today')
+    expect(snapshot.messages['bot_rooter']?.[0]?.text).toBe('From Rooter')
+    expect(snapshot.selectedBotId).toBe('bot_rooter')
   })
 
   it('syncs bounded per-room memory across snapshot patches, legacy strips, and transcript resets', () => {

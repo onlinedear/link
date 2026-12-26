@@ -34,7 +34,7 @@ final class SyncProtocolTests: XCTestCase {
         )
         XCTAssertEqual(
             korean.localizedString(forKey: "NSCameraUsageDescription", value: nil, table: "InfoPlist"),
-            "컴퓨터의 BotArk에서 QR 코드를 스캔해 이 기기를 페어링해요."
+            "컴퓨터의 Link에서 QR 코드를 스캔해 이 기기를 페어링해요."
         )
     }
 

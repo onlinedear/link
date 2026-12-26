@@ -81,7 +81,7 @@ function sampleState(approvals: PeerBotApprovalView[] = [sampleApproval()]): Pee
     localBots: [],
     pendingBots: [],
     botApprovals: approvals,
-    relay: { enabled: false, url: null, status: 'off', error: null }
+    relay: { enabled: false, mode: 'official', url: null, selfHostedUrl: null, localPort: 19473, status: 'off', error: null }
   }
 }
 

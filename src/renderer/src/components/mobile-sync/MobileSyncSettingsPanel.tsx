@@ -1,7 +1,7 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useCallback, useEffect, useState } from 'react'
 import QRCode from 'qrcode'
-import type { MobileSyncStateView } from '@shared/mobileSync'
+import { isLinkMobileRelayConfig, type MobileSyncStateView } from '@shared/mobileSync'
 import { Check, Copy, Power, RefreshCw, Trash2 } from 'lucide-react'
 import {
   ArkExportDocSvg,
@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/Button'
 import { SwitchPill } from '@/components/ui/Controls'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
-import { MobileRelaySection } from './MobileRelaySection'
+import { useBotStore } from '@/store/botStore'
 
 function formatTime(ms: number): string {
   try {
@@ -25,6 +25,7 @@ function formatTime(ms: number): string {
 
 export function MobileSyncSettingsPanel() {
   useDesktopLocale()
+  const setSettingsOpen = useBotStore((s) => s.setSettingsOpen)
   const [state, setState] = useState<MobileSyncStateView | null>(null)
   const [qrDataUrl, setQrDataUrl] = useState<string>('')
   const [busy, setBusy] = useState(false)
@@ -280,7 +281,19 @@ export function MobileSyncSettingsPanel() {
         </div>
       </div>
 
-      <MobileRelaySection state={state} onState={setState} />
+      <div className="flex items-center justify-between gap-3 rounded-2xl border border-line/70 bg-surface p-5 shadow-soft">
+        <div>
+          <h3 className="text-[13.5px] font-semibold text-ink">{desktopCopy("外网访问", "Remote access")}</h3>
+          <p className="mt-0.5 text-[12px] text-ink-secondary">
+            {isLinkMobileRelayConfig(state?.relay)
+              ? desktopCopy("Link 官方服务器", "Link official server")
+              : state?.relay?.mode === 'server'
+                ? `${desktopCopy("自己的服务器", "My own server")} · ${state.relay.publicUrl || desktopCopy("未配置", "Not configured")}`
+                : desktopCopy("仅局域网", "LAN only")}
+          </p>
+        </div>
+        <Button size="sm" onClick={() => setSettingsOpen(true, 'relay')}>{desktopCopy("管理中转", "Manage relay")}</Button>
+      </div>
 
       {/* Offline Export Result */}
       {exportedBundle && (

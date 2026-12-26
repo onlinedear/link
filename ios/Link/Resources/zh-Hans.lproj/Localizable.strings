@@ -37,7 +37,6 @@
 "Connection Details" = "连接信息";
 "Connection Failed" = "连接失败";
 "Could Not Create Session" = "无法创建会话";
-"Could not reach the desktop (tried %@). Check that both devices share a network or Tailscale and that Mobile Sync is on." = "无法连接到电脑端（已探测：%@）。请确认手机与电脑在同一 Wi-Fi / 热点或 Tailscale 网络下，且电脑端已开启同步桥。";
 "Could not read media: %@" = "读取媒体失败：%@";
 "Create and Sign In" = "创建并立即登录";
 "Decrypt and Import" = "解密导入";
@@ -45,9 +44,7 @@
 "Direct Connection" = "原生直连";
 "Direct Connection from This Device" = "手机独立直连";
 "Direct Connection · %@" = "手机独立直连 · %@";
-"Direct Connection, No Relay" = "100% 无服务器直连";
 "Direct Hermes Connection" = "Hermes 直连";
-"Direct access · Separate sessions · No relay servers" = "独立直连 · 隔离分区 · 零服务器";
 "Done" = "完成";
 "Enter Transfer Key" = "输入传输密钥";
 "Error" = "异常";
@@ -93,7 +90,6 @@
 "Other" = "其他";
 "Page Could Not Load" = "页面暂时无法加载";
 "Pair Now" = "立即配对";
-"Pair over the same Wi-Fi network, a hotspot, or Tailscale. Use a trusted network: the bridge itself uses HTTP and does not use a third-party relay." = "在同一 Wi-Fi、手机热点或 Tailscale 网络上配对。请使用可信网络：同步桥本身使用 HTTP，不经过第三方中转服务器。";
 "Pairing failed (HTTP %lld)" = "配对失败（HTTP %lld）";
 "Pairing…" = "配对中...";
 "Paste" = "粘贴";
@@ -192,6 +188,15 @@
 "This desktop does not support creating rooms yet. Update Link Desktop and reconnect." = "当前电脑端暂不支持新建协作群，请更新 Link 电脑端并重新连接。";
 "Turn limit must be between %lld and %lld." = "轮数上限须为 %lld–%lld 轮。";
 "Turn limit: %lld" = "轮数上限：%lld 轮";
+"Could not reach the desktop (tried %@). Check that the computer is online, Link relay is enabled, or both devices share a network or Tailscale." = "无法连接到电脑端（已探测：%@）。请确认电脑在线、已开启中转，或手机与电脑在同一 Wi-Fi / 热点或 Tailscale 网络下。";
+"End-to-End Encrypted" = "端到端加密";
+"Direct access · Separate sessions · Encrypted sync" = "独立直连 · 隔离分区 · 加密同步";
+"Pair over the same Wi-Fi network, a hotspot, or Tailscale. If relay is enabled on your computer, pairing can also use the official or self-hosted relay." = "在同一 Wi-Fi、手机热点或 Tailscale 网络上配对。电脑端开启中转后，也可通过 Link 官方或自部署中转连接。";
+"ENCRYPTED" = "已加密";
+"LAN · Tailscale · Relay" = "局域网 · Tailscale · 中转";
+"AES-256-GCM · Keychain · Direct + Relay" = "AES-256-GCM · 钥匙串 · 直连 + 中转";
+"Personal AI assistant" = "个人 AI 助手";
+"McDonald's China AI assistant" = "麦当劳中国 AI 助手";
 
 "Always Deny" = "总是拒绝";
 "Runs on your computer" = "在你的电脑上运行";
@@ -400,3 +405,4 @@
 "Preview" = "预览";
 "Insert into Draft" = "插入到草稿";
 "Loading prompt templates failed (HTTP %lld)" = "加载提示词模板失败（HTTP %lld）";
+"%lld tools" = "%lld 个工具";

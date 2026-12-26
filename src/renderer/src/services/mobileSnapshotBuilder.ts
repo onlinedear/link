@@ -31,6 +31,7 @@ import { useRooms } from '@/rooms/roomStore'
 import { useBotStore } from '@/store/botStore'
 import type { Bot, BotAccount, ChatMessage } from '@/types'
 import { deriveRoomTasks } from '@/workspace/roomTasks'
+import { mobileAvatarRevision, mobileBotAvatar } from './mobileBotAvatars'
 
 const MAX_MESSAGES_PER_BOT = 60
 const MAX_MESSAGES_PER_ROOM = 60
@@ -40,15 +41,14 @@ const MAX_MOBILE_IMAGE_BYTES = 6 * 1024 * 1024
 const MAX_MOBILE_VIDEO_BYTES = 8 * 1024 * 1024
 
 /**
- * Version 1 companion clients decode platform IDs as closed enums. Gemini and
- * Gemini Web are not in that enum, so they never sync. Orca and the local ACP
- * agents (Kiro CLI, Claude Code) sync, but the desktop server strips them back
- * out for clients that have not advertised `orca-platform-v1` /
- * `acp-platform-v1` (see `stripPlatformsFromMobileSnapshot`). The phone never
- * runs those agents itself: it relays messages and approval decisions here.
+ * Version 1 companion clients decode platform IDs as closed enums. Gemini,
+ * Gemini Web, Qwen, and Doubao are not in that enum, so they never sync. Other
+ * desktop channels (Orca, ACP agents, OpenClaw, Today, Rooter) sync, but the
+ * desktop server strips them back out for clients that have not advertised
+ * their capability (see `stripPlatformsFromMobileSnapshot`).
  */
-export function isDesktopOnlyMobilePlatform(platformId: PlatformId): platformId is 'gemini' | 'gemini-web' | 'qwen' | 'doubao' | 'today' | 'rooter' {
-  return platformId === 'gemini' || platformId === 'gemini-web' || platformId === 'qwen' || platformId === 'doubao' || platformId === 'today' || platformId === 'rooter'
+export function isDesktopOnlyMobilePlatform(platformId: PlatformId): platformId is 'gemini' | 'gemini-web' {
+  return platformId === 'gemini' || platformId === 'gemini-web'
 }
 type MobileDecision = NonNullable<HermesApprovalView['decisionOptions']>[number]
 const MOBILE_DECISIONS = new Set<string>(['allow_once', 'allow_session', 'allow_always', 'deny', 'deny_always'])
@@ -340,7 +340,8 @@ export function createMobileSnapshotBuilder(): (
   let messagesRef: Record<string, ChatMessage[]> | undefined
   let botPlatformById = new Map<string, PlatformId>()
   let botsOut: MobileSyncedBot[] = []
-  const botEntryCache = new WeakMap<Bot, { lastMsgAt: number; mapped: MobileSyncedBot }>()
+  let avatarRevisionRef = -1
+  const botEntryCache = new WeakMap<Bot, { lastMsgAt: number; avatar: string | undefined; mapped: MobileSyncedBot }>()
 
   let groupsRef: ReturnType<typeof useBotStore.getState>['groups'] | undefined
   let collapsedRef: Record<string, boolean> | undefined
@@ -454,20 +455,22 @@ export function createMobileSnapshotBuilder(): (
       }
     }
 
-    if (botsRef !== s.bots || messagesRef !== s.messages) {
+    const avatarRevision = mobileAvatarRevision()
+    if (botsRef !== s.bots || messagesRef !== s.messages || avatarRevisionRef !== avatarRevision) {
       let same = botsRef === s.bots && botsOut.length > 0
       const nextBots: MobileSyncedBot[] = []
       for (const b of s.bots) {
         const botMsgs = s.messages[b.id] ?? []
         const lastMsgAt = botMsgs.length ? botMsgs[botMsgs.length - 1]!.createdAt : b.createdAt
+        const avatar = mobileBotAvatar(b)
         const cached = botEntryCache.get(b)
-        const mapped = cached && cached.lastMsgAt === lastMsgAt
+        const mapped = cached && cached.lastMsgAt === lastMsgAt && cached.avatar === avatar
           ? cached.mapped
           : {
               id: b.id,
               platformId: b.platformId as MobilePlatformId,
               name: b.name,
-              avatar: b.avatar,
+              avatar,
               avatarShape: b.avatarShape,
               avatarColor: b.avatarColor,
               emoji: b.emoji,
@@ -477,12 +480,13 @@ export function createMobileSnapshotBuilder(): (
               activeSessionId: b.activeSessionId,
               lastActivityAt: lastMsgAt
             }
-        if (mapped !== cached?.mapped) botEntryCache.set(b, { lastMsgAt, mapped })
+        if (mapped !== cached?.mapped) botEntryCache.set(b, { lastMsgAt, avatar, mapped })
         if (nextBots.length >= botsOut.length || botsOut[nextBots.length] !== mapped) same = false
         nextBots.push(mapped)
       }
       if (!same || nextBots.length !== botsOut.length) botsOut = nextBots
     }
+    avatarRevisionRef = avatarRevision
 
     if (messagesRef !== s.messages || mediaChanged) {
       let same = messagesRef === s.messages

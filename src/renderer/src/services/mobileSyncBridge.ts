@@ -81,6 +81,7 @@ import { dsBotSecretDecisionSource } from '@/workspace/dsBotSecretDecisionSource
 import { miniAppDecisionSource } from '@/workspace/miniAppDecisionSource'
 import { peerSyncDecisionSource } from '@/workspace/peerSyncDecisionSource'
 import { useDsBotSecretsStore } from '@/store/dsBotSecretsStore'
+import { primeMobileBotAvatars } from './mobileBotAvatars'
 
 const SNAPSHOT_DEBOUNCE_MS = 750
 const SNAPSHOT_MAX_WAIT_MS = 3_000
@@ -507,6 +508,7 @@ export function startMobileSyncBridge(options: MobileSyncBridgeOptions = {}): ()
 
   const scheduleSnapshotPush = () => {
     if (!hasClients()) return
+    primeMobileBotAvatars(useBotStore.getState().bots, scheduleSnapshotPush)
     if (timer) clearTimeout(timer)
     else firstChangeAt = Date.now()
     const delay = Math.min(SNAPSHOT_DEBOUNCE_MS, Math.max(0, firstChangeAt + SNAPSHOT_MAX_WAIT_MS - Date.now()))
@@ -626,6 +628,11 @@ export function startMobileSyncBridge(options: MobileSyncBridgeOptions = {}): ()
 
   // Push whenever bots, groups, accounts, or messages change
   const unsubStore = useBotStore.subscribe((state, prev) => {
+    if (state.bots !== prev.bots) {
+      primeMobileBotAvatars(state.bots, () => {
+        if (hasClients()) scheduleSnapshotPush()
+      })
+    }
     if (
       state.bots !== prev.bots ||
       state.groups !== prev.groups ||
@@ -816,6 +823,7 @@ export function startMobileSyncBridge(options: MobileSyncBridgeOptions = {}): ()
       // A pending store update can share the same snapshot as the explicit request.
       const publishSnapshot = timer !== null
       cancelSnapshotPush()
+      primeMobileBotAvatars(useBotStore.getState().bots, scheduleSnapshotPush)
       sendFullSnapshot(
         buildSnapshot(scheduleSnapshotPush, latestApprovals, recomputeDecisions(), recomputeActiveRuns()),
         {

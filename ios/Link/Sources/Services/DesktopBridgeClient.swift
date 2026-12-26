@@ -115,7 +115,7 @@ public enum DesktopBridgeError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .noReachableHost(let hosts):
-            return String.localizedStringWithFormat(String(localized: "Could not reach the desktop (tried %@). Check that both devices share a network or Tailscale and that Mobile Sync is on."), hosts.joined(separator: ", "))
+            return String.localizedStringWithFormat(String(localized: "Could not reach the desktop (tried %@). Check that the computer is online, Link relay is enabled, or both devices share a network or Tailscale."), hosts.joined(separator: ", "))
         case .invalidResponse(let msg):
             return String.localizedStringWithFormat(String(localized: "The desktop returned invalid data: %@"), msg)
         case .unauthorized:

@@ -16,6 +16,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
     case qwen = "qwen"
     case doubao = "doubao"
     case today = "today"
+    case rooter = "rooter"
     case gemini = "gemini"
     case geminiWeb = "gemini-web"
 
@@ -38,6 +39,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .qwen: return "Qwen"
         case .doubao: return "Doubao"
         case .today: return "Today"
+        case .rooter: return "Rooter"
         case .gemini: return "Gemini"
         case .geminiWeb: return "Gemini Web"
         }
@@ -60,6 +62,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .qwen: return "Qwen"
         case .doubao: return "Doubao"
         case .today: return "Today"
+        case .rooter: return "Rooter"
         case .gemini: return "Gemini"
         case .geminiWeb: return "Gemini Web"
         }
@@ -82,6 +85,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .qwen: return "PlatformQwen"
         case .doubao: return "PlatformDoubao"
         case .today: return "PlatformToday"
+        case .rooter: return "PlatformRooter"
         case .gemini: return "PlatformGemini"
         case .geminiWeb: return "PlatformGeminiWeb"
         }
@@ -124,6 +128,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .qwen: return "https://dashscope.console.aliyun.com"
         case .doubao: return "https://ark.volcengine.com"
         case .today: return "https://today.ai"
+        case .rooter: return "https://rooter.mcdonalds.cn/"
         case .gemini, .geminiWeb: return "https://gemini.google.com/app"
         case .dsBot, .hermes: return ""
         }
@@ -144,7 +149,8 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         case .dsBot: return "DeepSeek Harness"
         case .qwen: return "Alibaba DashScope"
         case .doubao: return "Volcengine Ark"
-        case .today: return "Today Personal Assistant"
+        case .today: return String(localized: "Today Personal Assistant")
+        case .rooter: return String(localized: "McDonald's China AI assistant")
         case .gemini: return "Google Gemini API"
         case .geminiWeb: return "Google Gemini Web"
         }
@@ -159,7 +165,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
     /// desktop and only synced to the phone, so they must not be offered for
     /// on-device account creation.
     public static let pickerOrder: [PlatformId] = [
-        .antigravity, .metaMuse, .grok, .dot, .hark, .cue, .hermes, .openClaw
+        .antigravity, .metaMuse, .grok, .dot, .hark, .cue, .today, .rooter, .hermes, .openClaw
     ]
 }
 

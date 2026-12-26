@@ -331,10 +331,13 @@ public actor DirectHermesClient {
         var completed = ""
         var tools: [SyncedToolCall] = []
 
-        for try await line in Self.sseLines(bytes) {
+        streamLoop: for try await line in Self.sseLines(bytes) {
             guard let frame = parser.feedLine(line) else { continue }
-            guard frame.data != "[DONE]",
-                  let data = frame.data.data(using: .utf8),
+            if frame.data == "[DONE]" {
+                bytes.task.cancel()
+                break streamLoop
+            }
+            guard let data = frame.data.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
 
             if let runId = obj["run_id"] as? String, !runId.isEmpty {
@@ -342,7 +345,7 @@ public actor DirectHermesClient {
             }
             if let s = obj["session_id"] as? String, !s.isEmpty { effectiveSid = s }
 
-            switch frame.event {
+            switch Self.eventType(frame, payload: obj) {
             case "message.started":
                 if let m = obj["message"] as? [String: Any], let id = m["id"] as? String {
                     messageId = "hermes_\(id)"
@@ -383,10 +386,29 @@ public actor DirectHermesClient {
                 )
                 onApproval([approval])
             case "assistant.completed":
-                if let c = obj["content"] as? String, !c.isEmpty { completed = c }
-            case "error":
+                if let id = obj["message_id"] as? String, !id.isEmpty { messageId = "hermes_\(id)" }
+                if obj["interrupted"] as? Bool == true {
+                    bytes.task.cancel()
+                    throw DirectHermesError.httpError(499, String(localized: "Stopped"))
+                }
+                if let c = obj["content"] as? String, !c.isEmpty {
+                    completed = c
+                    onDelta(messageId, c, tools, effectiveSid)
+                }
+            case "error", "run.failed":
                 let msg = (obj["message"] as? String) ?? String(localized: "Hermes Encountered an Error")
+                bytes.task.cancel()
                 throw DirectHermesError.httpError(502, msg)
+            case "run.cancelled":
+                bytes.task.cancel()
+                throw DirectHermesError.httpError(499, String(localized: "Stopped"))
+            case "run.completed":
+                if let id = obj["message_id"] as? String, !id.isEmpty { messageId = "hermes_\(id)" }
+                bytes.task.cancel()
+                break streamLoop
+            case "done":
+                bytes.task.cancel()
+                break streamLoop
             default:
                 break
             }
@@ -434,19 +456,54 @@ public actor DirectHermesClient {
         let effectiveSid = http.value(forHTTPHeaderField: "X-Hermes-Session-Id") ?? sessionId
         var accumulated = ""
 
-        for try await line in Self.sseLines(bytes) {
-            guard let frame = parser.feedLine(line), frame.data != "[DONE]",
-                  let data = frame.data.data(using: .utf8),
+        streamLoop: for try await line in Self.sseLines(bytes) {
+            guard let frame = parser.feedLine(line) else { continue }
+            if frame.data == "[DONE]" {
+                bytes.task.cancel()
+                break streamLoop
+            }
+            guard let data = frame.data.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            switch Self.eventType(frame, payload: obj) {
+            case "done", "run.completed":
+                bytes.task.cancel()
+                break streamLoop
+            case "error", "run.failed":
+                let msg = (obj["message"] as? String) ?? String(localized: "Hermes Encountered an Error")
+                bytes.task.cancel()
+                throw DirectHermesError.httpError(502, msg)
+            case "run.cancelled":
+                bytes.task.cancel()
+                throw DirectHermesError.httpError(499, String(localized: "Stopped"))
+            default:
+                break
+            }
             if let id = obj["id"] as? String { messageId = "hermes_\(id)" }
-            if let choices = obj["choices"] as? [[String: Any]],
-               let delta = choices.first?["delta"] as? [String: Any],
-               let piece = delta["content"] as? String, !piece.isEmpty {
-                accumulated += piece
-                onDelta(messageId, accumulated, [], effectiveSid)
+            if let choices = obj["choices"] as? [[String: Any]] {
+                if let delta = choices.first?["delta"] as? [String: Any],
+                   let piece = delta["content"] as? String, !piece.isEmpty {
+                    accumulated += piece
+                    onDelta(messageId, accumulated, [], effectiveSid)
+                }
+                if let reason = choices.first?["finish_reason"] as? String, !reason.isEmpty {
+                    let normalized = reason.lowercased()
+                    if ["error", "cancelled", "canceled", "interrupted"].contains(normalized) {
+                        bytes.task.cancel()
+                        throw DirectHermesError.httpError(502, String(localized: "Hermes Encountered an Error"))
+                    }
+                    bytes.task.cancel()
+                    break streamLoop
+                }
             }
         }
         return (messageId, effectiveSid, accumulated, [])
+    }
+
+    private static func eventType(_ frame: ParsedHermesSseEvent, payload: [String: Any]) -> String {
+        if frame.event != "message" { return frame.event }
+        if let type = payload["type"] as? String, !type.isEmpty { return type }
+        if let event = payload["event"] as? String, !event.isEmpty { return event }
+        return frame.event
     }
 
     public func decideApproval(credential: DirectHermesCredential, approvalId: String, decision: String) async throws {

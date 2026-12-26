@@ -12,6 +12,7 @@ import {
   type ScheduleSpec,
   type ScheduleTarget
 } from '@shared/schedules'
+import { Section } from '@/components/info/Section'
 import { Button } from '@/components/ui/Button'
 import { SwitchPill } from '@/components/ui/Controls'
 import { Dialog } from '@/components/ui/Dialog'
@@ -54,14 +55,14 @@ interface EditorState {
   enabled: boolean
 }
 
-function editorStateFrom(item: ScheduleItem | null): EditorState {
+function editorStateFrom(item: ScheduleItem | null, fixedTarget?: ScheduleTarget): EditorState {
   const tz = item?.timezone ?? systemTimeZone()
   const defaultOnce = new Date(Date.now() + 30 * 60_000)
   defaultOnce.setSeconds(0, 0)
   return {
     ...(item ? { id: item.id } : {}),
     name: item?.name ?? '',
-    targetKey: item ? `${item.target.kind}:${item.target.id}` : '',
+    targetKey: item ? `${item.target.kind}:${item.target.id}` : fixedTarget ? `${fixedTarget.kind}:${fixedTarget.id}` : '',
     prompt: item?.prompt ?? '',
     kind: item?.schedule.kind ?? 'daily',
     onceLocal:
@@ -83,19 +84,21 @@ function editorStateFrom(item: ScheduleItem | null): EditorState {
 
 export function ScheduleEditorForm({
   initial,
-  onClose
+  onClose,
+  fixedTarget
 }: {
   initial: ScheduleItem | null
   onClose: () => void
+  fixedTarget?: ScheduleTarget
 }) {
   const tr = useT()
   const bots = useBotStore((s) => s.bots)
   const rooms = useRooms((s) => s.rooms)
-  const [form, setForm] = useState<EditorState>(() => editorStateFrom(initial))
+  const [form, setForm] = useState<EditorState>(() => editorStateFrom(initial, fixedTarget))
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
-  const fallbackTargetKey = bots[0] ? `bot:${bots[0].id}` : rooms[0] ? `room:${rooms[0].id}` : ''
+  const fallbackTargetKey = fixedTarget ? `${fixedTarget.kind}:${fixedTarget.id}` : bots[0] ? `bot:${bots[0].id}` : rooms[0] ? `room:${rooms[0].id}` : ''
   const targetKey = form.targetKey || fallbackTargetKey
 
   const tzValid = isValidTimeZone(form.timezone)
@@ -187,35 +190,46 @@ export function ScheduleEditorForm({
           />
         </label>
 
-        <label className="block text-[12px] font-medium text-ink-secondary">
-          {tr('Target')}
-          <select
-            className={FIELD}
-            required
-            value={targetKey}
-            onChange={(e) => setForm({ ...form, targetKey: e.target.value })}
-          >
-            {!targetKey && <option value="">{tr('Select a bot or room')}</option>}
-            {bots.length > 0 && (
-              <optgroup label={tr('Bots')}>
-                {bots.map((bot) => (
-                  <option key={bot.id} value={`bot:${bot.id}`}>
-                    {bot.name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {rooms.length > 0 && (
-              <optgroup label={tr('Rooms')}>
-                {rooms.map((room) => (
-                  <option key={room.id} value={`room:${room.id}`}>
-                    {room.title}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
-        </label>
+        {fixedTarget ? (
+          <div className="block text-[12px] font-medium text-ink-secondary">
+            {tr('Target')}
+            <div className={FIELD}>
+              {fixedTarget.kind === 'bot'
+                ? bots.find((bot) => bot.id === fixedTarget.id)?.name ?? fixedTarget.id
+                : rooms.find((room) => room.id === fixedTarget.id)?.title ?? fixedTarget.id}
+            </div>
+          </div>
+        ) : (
+          <label className="block text-[12px] font-medium text-ink-secondary">
+            {tr('Target')}
+            <select
+              className={FIELD}
+              required
+              value={targetKey}
+              onChange={(e) => setForm({ ...form, targetKey: e.target.value })}
+            >
+              {!targetKey && <option value="">{tr('Select a bot or room')}</option>}
+              {bots.length > 0 && (
+                <optgroup label={tr('Bots')}>
+                  {bots.map((bot) => (
+                    <option key={bot.id} value={`bot:${bot.id}`}>
+                      {bot.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {rooms.length > 0 && (
+                <optgroup label={tr('Rooms')}>
+                  {rooms.map((room) => (
+                    <option key={room.id} value={`room:${room.id}`}>
+                      {room.title}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </label>
+        )}
 
         <label className="block text-[12px] font-medium text-ink-secondary">
           {tr('Prompt')}
@@ -250,12 +264,12 @@ export function ScheduleEditorForm({
             {tr('Timezone')}
             <input
               className={FIELD}
-              list="botark-schedule-timezones"
+              list="link-schedule-timezones"
               required
               value={form.timezone}
               onChange={(e) => setForm({ ...form, timezone: e.target.value })}
             />
-            <datalist id="botark-schedule-timezones">
+            <datalist id="link-schedule-timezones">
               {[...new Set([systemTimeZone(), ...COMMON_TIMEZONES])].map((tz) => (
                 <option key={tz} value={tz} />
               ))}
@@ -410,11 +424,13 @@ export function ScheduleEditorForm({
 export function ScheduleEditorDialog({
   initial,
   open,
-  onClose
+  onClose,
+  fixedTarget
 }: {
   initial: ScheduleItem | null
   open: boolean
   onClose: () => void
+  fixedTarget?: ScheduleTarget
 }) {
   const tr = useT()
   return (
@@ -425,7 +441,7 @@ export function ScheduleEditorDialog({
       }}
       title={initial ? tr('Edit schedule') : tr('New schedule')}
     >
-      <ScheduleEditorForm initial={initial} onClose={onClose} />
+      <ScheduleEditorForm initial={initial} onClose={onClose} fixedTarget={fixedTarget} />
     </Dialog>
   )
 }
@@ -479,7 +495,7 @@ export function SchedulesSectionView({
               <h2 className="text-[15px] font-semibold text-ink">{tr('Schedules')}</h2>
               <p className="mt-0.5 max-w-[540px] text-[12px] leading-[18px] text-ink-muted">
                 {tr(
-                  'Run prompts or room briefs automatically while BotArk is open. No background daemon runs when BotArk is closed.'
+                  'Run prompts or room briefs automatically while Link is open. No background daemon runs when Link is closed.'
                 )}
               </p>
             </div>
@@ -616,11 +632,15 @@ export function SchedulesSectionView({
   )
 }
 
-export function SchedulesSettingsSection() {
+export function SchedulesManager({ target }: { target?: ScheduleTarget } = {}) {
   const tr = useT()
   const locale = useLocale()
   const available = useSchedulesStore((s) => s.available)
-  const schedules = useSchedulesStore(selectSchedulesList)
+  const allSchedules = useSchedulesStore(selectSchedulesList)
+  const schedules = useMemo(
+    () => target ? allSchedules.filter((item) => item.target.kind === target.kind && item.target.id === target.id) : allSchedules,
+    [allSchedules, target?.kind, target?.id]
+  )
   const history = useSchedulesStore((s) => s.history)
   const busyIds = useSchedulesStore((s) => s.busyIds)
   const storeError = useSchedulesStore((s) => s.error)
@@ -643,6 +663,122 @@ export function SchedulesSettingsSection() {
     (target: ScheduleTarget) => resolveScheduleTargetLabel(target, bots, rooms, tr),
     [bots, rooms, tr]
   )
+
+  if (target) {
+    const activeCount = schedules.filter((item) => item.enabled).length
+    const openEditor = (item: ScheduleItem | null) => setEditor((prev) => ({ open: true, item, key: prev.key + 1 }))
+    return (
+      <>
+        <Section
+          title={tr('Schedules')}
+          count={activeCount || undefined}
+          action={(
+            <button
+              type="button"
+              onClick={() => openEditor(null)}
+              disabled={!available}
+              aria-label={tr('New schedule')}
+              title={tr('New schedule')}
+              className="press-icon grid size-5 place-items-center rounded-md text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-40"
+            >
+              <Plus className="size-3.5" aria-hidden />
+            </button>
+          )}
+          flush
+        >
+          {!available ? (
+            <p className="px-4 py-2 text-[12px] text-ink-muted">{tr('Schedules are available in the desktop app.')}</p>
+          ) : schedules.length === 0 ? (
+            <p className="px-4 py-2 text-[12px] text-ink-muted">{tr('No schedules yet')}</p>
+          ) : (
+            <ul className="flex flex-col divide-y divide-line">
+              {schedules.map((item) => {
+                const busy = Boolean(busyIds[item.id])
+                const confirming = confirmDeleteId === item.id
+                return (
+                  <li key={item.id} className="flex flex-col gap-1 px-4 py-2">
+                    <div className="flex items-start gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[12.5px] font-medium text-ink">{item.name}</p>
+                        <p className="mt-0.5 text-[11px] text-ink-muted">
+                          {formatScheduleSpec(item.schedule, item.timezone, tr, locale)}
+                          {' · '}
+                          {item.enabled
+                            ? item.nextRunAt
+                              ? tr('Next run: {time}', { time: formatScheduleTimestamp(item.nextRunAt, locale, item.timezone) })
+                              : tr('No upcoming run')
+                            : tr('Paused')}
+                        </p>
+                      </div>
+                      <SwitchPill
+                        size="sm"
+                        checked={item.enabled}
+                        disabled={busy || !available}
+                        aria-label={`${tr('Enabled')}: ${item.name}`}
+                        onCheckedChange={(checked) => {
+                          void useSchedulesStore.getState().setEnabled(item.id, checked).catch(() => undefined)
+                        }}
+                      />
+                    </div>
+                    <p className="line-clamp-2 text-[11.5px] leading-[17px] text-ink-secondary">{item.prompt}</p>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy || !available}
+                        onClick={() => {
+                          void useSchedulesStore.getState().runNow(item.id).catch(() => undefined)
+                        }}
+                        className="h-6 px-2 text-[11px]"
+                      >
+                        <Play className="size-3" aria-hidden />
+                        {tr('Run now')}
+                      </Button>
+                      <Button size="sm" variant="ghost" disabled={busy || !available} onClick={() => openEditor(item)} className="h-6 px-2 text-[11px]">
+                        <Pencil className="size-3" aria-hidden />
+                        {tr('Edit')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={confirming ? 'danger-confirm' : 'ghost'}
+                        disabled={busy || !available}
+                        onClick={() => {
+                          if (confirmDeleteId !== item.id) {
+                            setConfirmDeleteId(item.id)
+                            return
+                          }
+                          setConfirmDeleteId(null)
+                          void useSchedulesStore.getState().remove(item.id).catch(() => undefined)
+                        }}
+                        className="h-6 px-2 text-[11px]"
+                      >
+                        <Trash2 className="size-3" aria-hidden />
+                        {confirming ? tr('Confirm delete') : tr('Delete')}
+                      </Button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+          {storeError && (
+            <p role="alert" className="border-t border-line px-4 py-2 text-[11.5px] text-status-error-ink">
+              {desktopNotice(storeError)}
+            </p>
+          )}
+        </Section>
+        {editor.open && (
+          <ScheduleEditorDialog
+            key={editor.key}
+            initial={editor.item}
+            open={editor.open}
+            fixedTarget={target}
+            onClose={() => setEditor((prev) => ({ ...prev, open: false }))}
+          />
+        )}
+      </>
+    )
+  }
 
   return (
     <>
@@ -680,9 +816,14 @@ export function SchedulesSettingsSection() {
           key={editor.key}
           initial={editor.item}
           open={editor.open}
+          fixedTarget={target}
           onClose={() => setEditor((prev) => ({ ...prev, open: false }))}
         />
       )}
     </>
   )
+}
+
+export function SchedulesSettingsSection() {
+  return <SchedulesManager />
 }

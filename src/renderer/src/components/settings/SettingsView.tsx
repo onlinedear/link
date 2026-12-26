@@ -1,10 +1,11 @@
 import { desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useMemo, useRef, useState } from 'react'
-import { Activity, ArrowLeft, Cable, CalendarClock, KeyRound, LayoutDashboard, Server, Settings, Smartphone, Users, type LucideIcon } from 'lucide-react'
+import { Activity, ArrowLeft, Cable, CalendarClock, Globe, KeyRound, LayoutDashboard, Server, Settings, Smartphone, Users, type LucideIcon } from 'lucide-react'
 import type { PlatformId } from '@adapters/types'
 import { PaneHeader } from '@/components/layout/PaneHeader'
 import { MobileSyncSettingsPanel } from '@/components/mobile-sync/MobileSyncSettingsPanel'
 import { PeerSyncSettingsPanel } from '@/components/peers/PeerSyncSettingsPanel'
+import { RelaySettingsPanel } from '@/components/relay/RelaySettingsPanel'
 import { ArkMobileLinkSvg } from '@/components/ui/ArkGlyphs'
 import { Button } from '@/components/ui/Button'
 import { cn } from '@/lib/cn'
@@ -100,8 +101,9 @@ export function SettingsView() {
     { id: 'mcp-hub', label: tr('MCP & Workspace'), icon: Server },
     { id: 'dispatch-mcp', label: tr('Dot MCP Connector'), icon: Cable },
     { id: 'credential-vault', label: tr('Password Vault'), icon: KeyRound },
+    { id: 'relay', label: tr('Relay'), icon: Globe },
     { id: 'mobile-sync', label: tr('Mobile Sync'), icon: Smartphone },
-    { id: 'peer-sync', label: tr('Peer Sync'), icon: Users },
+    { id: 'peer-sync', label: tr('Computer link'), icon: Users },
     { id: 'schedules', label: tr('Schedules'), icon: CalendarClock },
     { id: 'proxy-pool', label: tr('Proxy pool'), icon: Server, count: proxyPool.pool.length },
     { id: 'general', label: tr('General & Security'), icon: Settings }
@@ -208,6 +210,7 @@ export function SettingsView() {
             />
             {settingsTab === 'dispatch-mcp' && <DispatchMcpSettingsPanel />}
             {settingsTab === 'credential-vault' && <CredentialVaultSettingsPanel />}
+            {settingsTab === 'relay' && <RelaySettingsPanel />}
             {settingsTab === 'mobile-sync' && <MobileSyncSettingsPanel />}
             {settingsTab === 'peer-sync' && <PeerSyncSettingsPanel />}
             {settingsTab === 'schedules' && <SchedulesSettingsSection />}

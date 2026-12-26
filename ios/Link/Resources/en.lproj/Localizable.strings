@@ -37,7 +37,6 @@
 "Connection Details" = "Connection Details";
 "Connection Failed" = "Connection Failed";
 "Could Not Create Session" = "Could Not Create Session";
-"Could not reach the desktop (tried %@). Check that both devices share a network or Tailscale and that Mobile Sync is on." = "Could not reach the desktop (tried %@). Check that both devices share a network or Tailscale and that Mobile Sync is on.";
 "Could not read media: %@" = "Could not read media: %@";
 "Create and Sign In" = "Create and Sign In";
 "Decrypt and Import" = "Decrypt and Import";
@@ -45,9 +44,7 @@
 "Direct Connection" = "Direct Connection";
 "Direct Connection from This Device" = "Direct Connection from This Device";
 "Direct Connection · %@" = "Direct Connection · %@";
-"Direct Connection, No Relay" = "Direct Connection, No Relay";
 "Direct Hermes Connection" = "Direct Hermes Connection";
-"Direct access · Separate sessions · No relay servers" = "Direct access · Separate sessions · No relay servers";
 "Done" = "Done";
 "Enter Transfer Key" = "Enter Transfer Key";
 "Error" = "Error";
@@ -93,7 +90,6 @@
 "Other" = "Other";
 "Page Could Not Load" = "Page Could Not Load";
 "Pair Now" = "Pair Now";
-"Pair over the same Wi-Fi network, a hotspot, or Tailscale. Use a trusted network: the bridge itself uses HTTP and does not use a third-party relay." = "Pair over the same Wi-Fi network, a hotspot, or Tailscale. Use a trusted network: the bridge itself uses HTTP and does not use a third-party relay.";
 "Pairing failed (HTTP %lld)" = "Pairing failed (HTTP %lld)";
 "Pairing…" = "Pairing…";
 "Paste" = "Paste";
@@ -192,6 +188,15 @@
 "This desktop does not support creating rooms yet. Update Link Desktop and reconnect." = "This desktop does not support creating rooms yet. Update Link Desktop and reconnect.";
 "Turn limit must be between %lld and %lld." = "Turn limit must be between %lld and %lld.";
 "Turn limit: %lld" = "Turn limit: %lld";
+"Could not reach the desktop (tried %@). Check that the computer is online, Link relay is enabled, or both devices share a network or Tailscale." = "Could not reach the desktop (tried %@). Check that the computer is online, Link relay is enabled, or both devices share a network or Tailscale.";
+"End-to-End Encrypted" = "End-to-End Encrypted";
+"Direct access · Separate sessions · Encrypted sync" = "Direct access · Separate sessions · Encrypted sync";
+"Pair over the same Wi-Fi network, a hotspot, or Tailscale. If relay is enabled on your computer, pairing can also use the official or self-hosted relay." = "Pair over the same Wi-Fi network, a hotspot, or Tailscale. If relay is enabled on your computer, pairing can also use the official or self-hosted relay.";
+"ENCRYPTED" = "ENCRYPTED";
+"LAN · Tailscale · Relay" = "LAN · Tailscale · Relay";
+"AES-256-GCM · Keychain · Direct + Relay" = "AES-256-GCM · Keychain · Direct + Relay";
+"Personal AI assistant" = "Personal AI assistant";
+"McDonald's China AI assistant" = "McDonald's China AI assistant";
 
 "Always Deny" = "Always Deny";
 "Runs on your computer" = "Runs on your computer";
@@ -400,3 +405,4 @@
 "Preview" = "Preview";
 "Insert into Draft" = "Insert into Draft";
 "Loading prompt templates failed (HTTP %lld)" = "Loading prompt templates failed (HTTP %lld)";
+"%lld tools" = "%lld tools";

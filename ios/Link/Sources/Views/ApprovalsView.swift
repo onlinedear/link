@@ -19,31 +19,18 @@ struct ApprovalsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(useDecisions ? String(localized: "Decision Inbox") : String(localized: "Approvals"))
-                    .font(ArkFont.bold(19))
-                    .tracking(-0.4)
-                if visibleCount > 0 {
-                    Text("\(visibleCount)")
-                        .font(ArkFont.mono(11))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(ArkTheme.amber, in: Capsule())
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
-            .padding(.bottom, 12)
+        ZStack(alignment: .top) {
+            ArkTheme.canvas.ignoresSafeArea()
+            ArkTheme.pageGlow
+                .frame(height: 220)
+                .ignoresSafeArea()
 
             if !hasContent {
                 VStack(spacing: 10) {
                     Image(systemName: "checkmark.shield")
                         .font(.system(size: 34, weight: .light))
                         .foregroundStyle(.tertiary)
-                    Text(useDecisions ? String(localized: "No Pending Decisions") : String(localized: "No Pending Approvals"))
+                    Text(String(localized: "No Pending Approvals"))
                         .font(ArkFont.medium(14))
                         .foregroundStyle(.secondary)
                 }
@@ -69,11 +56,25 @@ struct ApprovalsView: View {
                         }
                     }
                     .padding(.horizontal, 18)
-                    .padding(.bottom, 86)
+                    .padding(.bottom, 88)
                 }
             }
         }
-        .background(ArkTheme.canvas.ignoresSafeArea())
+        .studioToolbar {
+            HStack(spacing: 8) {
+                Text(String(localized: "Approvals"))
+                    .font(ArkFont.bold(19))
+                    .tracking(-0.4)
+                if visibleCount > 0 {
+                    Text("\(visibleCount)")
+                        .font(ArkFont.mono(11))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(ArkTheme.amber, in: Capsule())
+                }
+            }
+        }
     }
 
     private var feedbackOnlyEntries: [(String, DecisionCardFeedback)] {

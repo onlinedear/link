@@ -126,6 +126,48 @@ describe('mobileSyncCrypto & Pairing URI', () => {
   })
 })
 
+describe('mobile sync relay heartbeat', () => {
+  it('keeps the configured relay origin when refreshing LAN hosts', async () => {
+    const tick = heartbeatTicker()
+    const server = new MobileSyncServer({
+      defaultPort: 0,
+      relayOrigins: () => ['https://link.cn.com']
+    })
+    try {
+      const started = await server.start()
+      expect(started.hosts).toContain('https://link.cn.com')
+      expect(parsePairingUri(started.pairUri!)?.hosts).toContain('https://link.cn.com')
+
+      await tick(1)
+
+      expect(server.getState().hosts).toContain('https://link.cn.com')
+      expect(parsePairingUri(server.getState().pairUri!)?.hosts).toContain('https://link.cn.com')
+    } finally {
+      await server.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('echoes secret-input-v1 from ping only when the client negotiates it with decisions-v1', async () => {
+    const server = new MobileSyncServer({ defaultPort: 0 })
+    try {
+      const { port } = await server.start()
+      const base = `http://127.0.0.1:${port}`
+      const decisionsOnly = await fetch(`${base}/api/mobile/v1/ping?caps=decisions-v1`).then(
+        (r) => r.json() as Promise<Record<string, unknown>>
+      )
+      expect(decisionsOnly['capabilities']).toEqual(['room-create-v1', 'decisions-v1'])
+
+      const secretCapable = await fetch(`${base}/api/mobile/v1/ping?caps=decisions-v1,secret-input-v1`).then(
+        (r) => r.json() as Promise<Record<string, unknown>>
+      )
+      expect(secretCapable['capabilities']).toContain('secret-input-v1')
+    } finally {
+      await server.stop()
+    }
+  })
+})
+
 describe('MobileSyncServer zero-server LAN bridge', () => {
   it('pairs via QR token, decrypts direct Hermes creds, streams WS deltas, relays commands, and revokes devices', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'botark-msync-'))
@@ -911,6 +953,101 @@ describe('MobileSyncServer zero-server LAN bridge', () => {
       server.broadcastLiveEvent({ type: 'typing', botId: 'bot_orca', isTyping: false })
       await waitForFrames(hello.frames, 5)
       expect(hello.frames[4]).toMatchObject({ type: 'typing', botId: 'bot_orca', isTyping: false })
+    } finally {
+      for (const ws of sockets) ws.terminate()
+      await server.stop()
+    }
+  })
+
+  it('gates Today and Rooter behind the desktop-channels-v1 capability', async () => {
+    const server = new MobileSyncServer({ defaultPort: 0 })
+    const sockets: WebSocket[] = []
+    try {
+      const { port } = await server.start()
+      const base = `http://127.0.0.1:${port}`
+      server.updateSnapshot({
+        version: 1,
+        updatedAtMs: 1,
+        hostName: 'Test',
+        selectedBotId: 'bot_rooter',
+        groups: [],
+        bots: [
+          { id: 'bot_hermes', platformId: 'hermes', name: 'Hermes', groupId: 'g', activeAccountId: 'acc_hermes', lastActivityAt: 1 },
+          { id: 'bot_today', platformId: 'today', name: 'Today', groupId: 'g', activeAccountId: 'acc_today', lastActivityAt: 2 },
+          { id: 'bot_rooter', platformId: 'rooter', name: 'Rooter', groupId: 'g', activeAccountId: 'acc_rooter', lastActivityAt: 3 }
+        ],
+        accounts: {
+          acc_hermes: { id: 'acc_hermes', platformId: 'hermes', displayName: 'H', handle: 'h', status: 'online' },
+          acc_today: { id: 'acc_today', platformId: 'today', displayName: 'Today', handle: '', status: 'online' },
+          acc_rooter: { id: 'acc_rooter', platformId: 'rooter', displayName: 'Rooter', handle: '', status: 'online' }
+        },
+        messages: {
+          bot_hermes: [{ id: 'h1', botId: 'bot_hermes', accountId: 'acc_hermes', role: 'bot', text: 'Hi', createdAt: 1 }],
+          bot_today: [{ id: 't1', botId: 'bot_today', accountId: 'acc_today', role: 'bot', text: 'Today reply', createdAt: 2 }],
+          bot_rooter: [{ id: 'r1', botId: 'bot_rooter', accountId: 'acc_rooter', role: 'bot', text: 'Rooter reply', createdAt: 3 }]
+        },
+        approvals: {}
+      }, true, { epoch: 'epoch-dc', revision: 1 })
+
+      const pair = async (caps?: string) => {
+        const token = parsePairingUri(server.getState().pairUri!)?.token
+        const response = await fetch(`${base}/api/mobile/v1/pair${caps ? `?caps=${caps}` : ''}`, {
+          method: 'POST', body: JSON.stringify({ pairToken: token })
+        })
+        expect(response.status).toBe(200)
+        return await response.json() as {
+          deviceToken: string
+          snapshot: { selectedBotId: string | null; bots: Array<{ id: string }>; accounts: Record<string, unknown>; messages: Record<string, unknown> }
+        }
+      }
+
+      const legacy = await pair()
+      expect(legacy.snapshot.bots.map((b) => b.id)).toEqual(['bot_hermes'])
+      expect(Object.keys(legacy.snapshot.accounts)).toEqual(['acc_hermes'])
+      expect(Object.keys(legacy.snapshot.messages)).toEqual(['bot_hermes'])
+      expect(legacy.snapshot.selectedBotId).toBeNull()
+
+      const modern = await pair('desktop-channels-v1')
+      expect(modern.snapshot.bots.map((b) => b.id)).toEqual(['bot_hermes', 'bot_today', 'bot_rooter'])
+      expect(modern.snapshot.messages.bot_today).toBeDefined()
+      expect(modern.snapshot.messages.bot_rooter).toBeDefined()
+      expect(modern.snapshot.selectedBotId).toBe('bot_rooter')
+
+      const connect = (caps: string) => {
+        const ws = new WebSocket(`${base.replace('http:', 'ws:')}/api/mobile/v1/ws?token=${legacy.deviceToken}&caps=${caps}`)
+        sockets.push(ws)
+        const frames: Array<Record<string, any>> = []
+        ws.on('message', (raw) => frames.push(JSON.parse(String(raw))))
+        return { ws, frames }
+      }
+      const waitForFrames = async (frames: unknown[], count: number) => {
+        const deadline = Date.now() + 2_000
+        while (frames.length < count) {
+          if (Date.now() > deadline) throw new Error(`Timed out waiting for ${count} frames, got ${frames.length}`)
+          await new Promise((r) => setTimeout(r, 5))
+        }
+      }
+      const legacyWs = connect('snapshot-patch-v1,orca-platform-v1')
+      const modernWs = connect('snapshot-patch-v1,orca-platform-v1,desktop-channels-v1')
+      await Promise.all([waitForFrames(legacyWs.frames, 1), waitForFrames(modernWs.frames, 1)])
+      expect(legacyWs.frames[0]!.snapshot.bots.map((b: { id: string }) => b.id)).toEqual(['bot_hermes'])
+      expect(modernWs.frames[0]!.snapshot.bots.map((b: { id: string }) => b.id)).toEqual(['bot_hermes', 'bot_today', 'bot_rooter'])
+
+      server.applySnapshotPatch({
+        epoch: 'epoch-dc',
+        baseRevision: 1,
+        revision: 2,
+        updatedAtMs: 2,
+        messages: {
+          upsert: { bot_rooter: [{ id: 'r2', botId: 'bot_rooter', accountId: 'acc_rooter', role: 'bot', text: 'Updated', createdAt: 4 }] },
+          remove: []
+        }
+      })
+      await Promise.all([waitForFrames(legacyWs.frames, 2), waitForFrames(modernWs.frames, 2)])
+      expect(legacyWs.frames[1]!.type).toBe('snapshot')
+      expect(legacyWs.frames[1]!.snapshot.bots.map((b: { id: string }) => b.id)).toEqual(['bot_hermes'])
+      expect(JSON.stringify(legacyWs.frames)).not.toContain('bot_rooter')
+      expect(modernWs.frames[1]).toMatchObject({ type: 'snapshot_patch', patch: { revision: 2 } })
     } finally {
       for (const ws of sockets) ws.terminate()
       await server.stop()

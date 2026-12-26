@@ -167,6 +167,26 @@ describe('opaque micro-relay', () => {
     first.close()
   })
 
+  it('uses forwarded client IPs behind a loopback reverse proxy', async () => {
+    const relay = await startRelay({ ipConnectionCap: 1, trustProxy: true })
+    const openWithIp = (ip: string) => new Promise<WebSocket>((resolve, reject) => {
+      const ws = new WebSocket(relay.url!, { perMessageDeflate: false, headers: { 'x-forwarded-for': ip } })
+      ws.once('open', () => resolve(ws))
+      ws.once('error', reject)
+    })
+    const first = await openWithIp('203.0.113.1')
+    const second = await openWithIp('203.0.113.2')
+    expect(relay.connectionCount).toBe(2)
+    const blocked = new WebSocket(relay.url!, { perMessageDeflate: false, headers: { 'x-forwarded-for': '203.0.113.1' } })
+    await new Promise<void>((resolve) => {
+      blocked.once('close', resolve)
+      blocked.once('error', resolve)
+    })
+    expect(relay.connectionCount).toBe(2)
+    first.close()
+    second.close()
+  })
+
   it('prunes expired recipient and IP buckets after churn', async () => {
     const relay = await startRelay({ windowMs: 40, ipAttemptWindowMs: 40, mapCap: 64 })
     for (let i = 0; i < 6; i += 1) {

@@ -6,6 +6,7 @@
  * bytes and forgets them. It never writes a file and never inspects Noise.
  */
 import { createServer, type IncomingMessage, type Server as HttpServer } from 'node:http'
+import { isIP } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import { PeerSyncError } from '../errors'
@@ -38,6 +39,8 @@ export interface OpaqueRelayOptions extends RelayLimitOverrides {
   host?: string
   port?: number
   now?: () => number
+  /** Trust the last X-Forwarded-For hop only when the direct peer is loopback. */
+  trustProxy?: boolean
 }
 
 interface Session {
@@ -55,6 +58,7 @@ interface Session {
 export class OpaqueRelay {
   readonly limits: RelayLimits
   readonly host: string
+  private readonly trustProxy: boolean
   private readonly now: () => number
   private readonly requestedPort: number
   private http: HttpServer | null = null
@@ -78,6 +82,7 @@ export class OpaqueRelay {
   constructor(options: OpaqueRelayOptions = {}) {
     this.limits = resolveRelayLimits(options)
     this.host = options.host ?? '127.0.0.1'
+    this.trustProxy = options.trustProxy === true
     this.requestedPort = options.port ?? 0
     this.now = options.now ?? Date.now
   }
@@ -159,7 +164,10 @@ export class OpaqueRelay {
       socket.destroy()
       return
     }
-    const ip = bucketRelayIp(req.socket.remoteAddress ?? '')
+    const remote = req.socket.remoteAddress ?? ''
+    const ip = this.trustProxy && isLoopbackAddress(remote)
+      ? forwardedClientIp(req.headers['x-forwarded-for']) ?? bucketRelayIp(remote)
+      : bucketRelayIp(remote)
     if (this.sessions.size >= this.limits.maxConnections) {
       socket.destroy()
       return
@@ -419,6 +427,20 @@ function terminateQuietly(ws: WebSocket): void {
   } catch {
     /* already closed */
   }
+}
+
+function isLoopbackAddress(address: string): boolean {
+  const normalized = address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address
+  return normalized === '127.0.0.1' || normalized === '::1'
+}
+
+function forwardedClientIp(header: string | string[] | undefined): string | null {
+  const raw = Array.isArray(header) ? header[header.length - 1] : header
+  if (typeof raw !== 'string') return null
+  const last = raw.split(',').map((part) => part.trim()).filter(Boolean).pop()
+  if (!last) return null
+  const normalized = last.startsWith('[') && last.endsWith(']') ? last.slice(1, -1) : last
+  return isIP(normalized) === 0 ? null : bucketRelayIp(normalized)
 }
 
 function listen(server: HttpServer, port: number, host: string): Promise<number> {

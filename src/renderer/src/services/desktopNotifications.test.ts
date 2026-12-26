@@ -71,7 +71,7 @@ function makePeerSyncState(roomIds: readonly string[]): PeerSyncStateView {
     localBots: [],
     pendingBots: [],
     botApprovals: [],
-    relay: { enabled: false, url: null, status: 'off', error: null }
+    relay: { enabled: false, mode: 'official', url: null, selfHostedUrl: null, localPort: 38472, status: 'off', error: null }
   }
 }
 

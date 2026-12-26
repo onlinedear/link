@@ -17,23 +17,11 @@ struct SyncSettingsView: View {
     @State private var showWipeConfirm = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(String(localized: "Sync"))
-                    .font(ArkFont.bold(19))
-                    .tracking(-0.4)
-                Spacer()
-                Text("ZERO-SERVER")
-                    .font(ArkFont.mono(10))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(ArkTheme.surface, in: Capsule())
-                    .overlay(Capsule().strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
-            .padding(.bottom, 12)
+        ZStack(alignment: .top) {
+            ArkTheme.canvas.ignoresSafeArea()
+            ArkTheme.pageGlow
+                .frame(height: 220)
+                .ignoresSafeArea()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -47,7 +35,20 @@ struct SyncSettingsView: View {
                 .padding(.bottom, 88)
             }
         }
-        .background(ArkTheme.canvas.ignoresSafeArea())
+        .studioToolbar {
+            HStack(spacing: 8) {
+                Text(String(localized: "Sync"))
+                    .font(ArkFont.bold(19))
+                    .tracking(-0.4)
+                Text(String(localized: "ENCRYPTED"))
+                    .font(ArkFont.mono(9.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(ArkTheme.surface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
+            }
+        }
         .fileImporter(
             isPresented: $showBundleImporter,
             allowedContentTypes: [.data, .json],
@@ -184,7 +185,7 @@ struct SyncSettingsView: View {
                             Text(String(localized: "No Desktop Paired"))
                                 .font(ArkFont.bold(16))
                                 .foregroundStyle(.white)
-                            Text("LAN · Hotspot · Tailscale")
+                            Text(String(localized: "LAN · Tailscale · Relay"))
                                 .font(ArkFont.mono(11))
                                 .foregroundStyle(Color.white.opacity(0.6))
                         }
@@ -209,10 +210,10 @@ struct SyncSettingsView: View {
             }
             .padding(16)
         }
-        .background(ArkTheme.obsidian, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(ArkTheme.obsidian, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.8)
         )
         .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
@@ -267,8 +268,8 @@ struct SyncSettingsView: View {
                         .padding(.vertical, 9)
                 }
             }
-            .background(ArkTheme.surface, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
+            .background(ArkTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
             .shadow(color: ArkTheme.cardShadow, radius: 10, y: 4)
         }
     }
@@ -400,8 +401,8 @@ struct SyncSettingsView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .background(ArkTheme.surface, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
+            .background(ArkTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
             .shadow(color: ArkTheme.cardShadow, radius: 10, y: 4)
 
             Text(String(localized: "OpenClaw bots on your computer are set up here automatically when you pair, so they keep working while the computer is off. The phone gets its own device token; the gateway token stays on the computer."))
@@ -460,8 +461,8 @@ struct SyncSettingsView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .background(ArkTheme.surface, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
+            .background(ArkTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
             .shadow(color: ArkTheme.cardShadow, radius: 10, y: 4)
         }
     }
@@ -481,7 +482,7 @@ struct SyncSettingsView: View {
             }
             .buttonStyle(.plain)
 
-            Text("AES-256-GCM · Keychain · No Cloud Relay")
+            Text(String(localized: "AES-256-GCM · Keychain · Direct + Relay"))
                 .font(ArkFont.mono(10))
                 .foregroundStyle(.tertiary)
                 .frame(maxWidth: .infinity)

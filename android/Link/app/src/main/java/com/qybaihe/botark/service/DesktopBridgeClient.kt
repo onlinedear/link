@@ -20,10 +20,12 @@ import com.qybaihe.botark.model.StopLiveRunApiResponse
 import com.qybaihe.botark.model.SyncedPromptTemplate
 import com.qybaihe.botark.model.TranscriptExportApiResponse
 import com.qybaihe.botark.model.WorkspaceSnapshot
+import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -31,6 +33,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -41,6 +45,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class DesktopBridgeException(
@@ -101,7 +106,17 @@ data class OpenClawProvisionResponse(
     val approved: Boolean? = null
 )
 
-class DesktopBridgeClient internal constructor(private val client: OkHttpClient) {
+class DesktopBridgeClient internal constructor(
+    private val client: OkHttpClient,
+    private val probeClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(2500, TimeUnit.MILLISECONDS)
+        .build(),
+    private val relayProbeClient: OkHttpClient = probeClient.newBuilder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+) {
     constructor() : this(
         OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -173,20 +188,6 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
     }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
-    private val probeClient = OkHttpClient.Builder()
-        .connectTimeout(2500, TimeUnit.MILLISECONDS)
-        .readTimeout(2500, TimeUnit.MILLISECONDS)
-        .build()
-
-    /**
-     * A LAN host answers in milliseconds; an https relay goes phone -> server -> SSH tunnel ->
-     * computer and back, which takes 1-13 s from China to a US server.
-     */
-    private val relayProbeClient = probeClient.newBuilder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .build()
-
     /** The desktop talks to the OpenClaw gateway on our behalf, which can take a while. */
     private val provisionClient = client.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
 
@@ -205,23 +206,52 @@ class DesktopBridgeClient internal constructor(private val client: OkHttpClient)
      */
     suspend fun probeBestHost(hosts: List<String>, port: Int): String? = coroutineScope {
         val candidates = hosts.distinct()
-        val deferred = candidates.map { host ->
-            async(Dispatchers.IO) {
-                val req = Request.Builder()
-                    .url("${origin(host, port)}/api/mobile/v1/ping")
-                    .get()
-                    .build()
-                runCatching {
-                    (if (isRelayOrigin(host)) relayProbeClient else probeClient).newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) return@use null
-                        val body = resp.body?.string().orEmpty()
-                        val obj = json.decodeFromString<JsonObject>(body)
-                        if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) host else null
-                    }
-                }.getOrNull()
+        if (candidates.isEmpty()) return@coroutineScope null
+        val results = Channel<String?>(Channel.UNLIMITED)
+        val jobs = candidates.map { host ->
+            launch(Dispatchers.IO) {
+                results.trySend(if (probeHost(host, port)) host else null)
             }
         }
-        deferred.awaitAll().firstOrNull { it != null }
+        try {
+            repeat(candidates.size) {
+                val winner = results.receive()
+                if (winner != null) return@coroutineScope winner
+            }
+            null
+        } finally {
+            jobs.forEach { it.cancel() }
+            results.close()
+        }
+    }
+
+    private suspend fun probeHost(host: String, port: Int): Boolean = suspendCancellableCoroutine { continuation ->
+        val request = Request.Builder()
+            .url("${origin(host, port)}/api/mobile/v1/ping")
+            .get()
+            .build()
+        val call = (if (isRelayOrigin(host)) relayProbeClient else probeClient).newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resume(false)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val healthy = response.use { resp ->
+                    if (!resp.isSuccessful) {
+                        false
+                    } else {
+                        runCatching {
+                            val body = resp.body?.string().orEmpty()
+                            val obj = json.decodeFromString<JsonObject>(body)
+                            obj["ok"]?.jsonPrimitive?.booleanOrNull == true
+                        }.getOrDefault(false)
+                    }
+                }
+                if (continuation.isActive) continuation.resume(healthy)
+            }
+        })
     }
 
     // NOTE: the bridge scheme is intentionally always plain http/ws here.

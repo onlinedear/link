@@ -17,6 +17,8 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
@@ -52,6 +54,40 @@ class DesktopBridgeClientTest {
         )
 
         val bridge = bridgeResponding { 200 }
+    fun probeBestHostReturnsLanWithoutWaitingForSlowRelay() = runBlocking {
+        val lanProbe = probeClient("""{"ok":true}""")
+        val slowRelayProbe = slowProbeClient(1_500)
+        val bridge = DesktopBridgeClient(OkHttpClient(), lanProbe, slowRelayProbe)
+
+        val started = System.nanoTime()
+        val winner = bridge.probeBestHost(
+            listOf("192.168.1.10", "https://link.example.com"),
+            19472
+        )
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+
+        assertEquals("192.168.1.10", winner)
+        assertTrue("probe waited for the relay: ${elapsedMs}ms", elapsedMs < 800)
+    }
+
+    @Test
+    fun probeBestHostFallsBackToRelayWhenLanFails() = runBlocking {
+        val lanProbe = probeClient("""{"ok":false}""")
+        val relayProbe = probeClient("""{"ok":true}""")
+        val bridge = DesktopBridgeClient(OkHttpClient(), lanProbe, relayProbe)
+
+        assertEquals(
+            "https://link.example.com",
+            bridge.probeBestHost(listOf("192.168.1.10", "https://link.example.com"), 19472)
+        )
+    }
+
+    @Test
+    fun advertisesOrcaPlatformAndRoomCreateCapabilities() {
+        // The desktop only syncs Orca entries and advertises room creation / decisions / secret input to capable clients.
+        val expectedCaps = "caps=orca-platform-v1,acp-platform-v1,openclaw-platform-v1,room-create-v1,decisions-v1,secret-input-v1"
+        assertEquals(expectedCaps, DesktopBridgeClient.CAPS_QUERY)
+        val bridge = bridgeResponding(status = { 200 })
         assertEquals(
             "http://127.0.0.1:19472/api/mobile/v1/pair?$expectedCaps",
             bridge.pairUrl("127.0.0.1", 19472)
@@ -541,5 +577,39 @@ class DesktopBridgeClientTest {
     private fun bodyOf(request: Request): String = Buffer().use { buffer ->
         request.body?.writeTo(buffer)
         buffer.readUtf8()
+    }
+
+    private fun probeClient(responseJson: String): OkHttpClient =
+        OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("Test response")
+                .body(responseJson.toResponseBody())
+                .build()
+        }.build()
+
+    private fun slowProbeClient(durationMs: Long): OkHttpClient =
+        OkHttpClient.Builder().addInterceptor { chain ->
+            val heartbeat = INTERCEPTOR_HEARTBEAT_MS
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(durationMs)
+            while (System.nanoTime() < deadline) {
+                if (chain.call().isCanceled()) throw IOException("Canceled")
+                Thread.sleep(heartbeat)
+            }
+            val request = chain.request()
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("Test response")
+                .body("""{"ok":true}""".toResponseBody())
+                .build()
+        }.build()
+
+    private companion object {
+        const val INTERCEPTOR_HEARTBEAT_MS = 10L
     }
 }

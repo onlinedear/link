@@ -15,6 +15,8 @@ interface DialogProps {
   showDescription?: boolean
   /** Rendered left of the title, e.g. a back button. */
   headerStart?: ReactNode
+  /** Rendered after the title, e.g. a step indicator. */
+  headerEnd?: ReactNode
   children: ReactNode
   footer?: ReactNode
   className?: string
@@ -36,6 +38,7 @@ export function Dialog({
   description,
   showDescription = false,
   headerStart,
+  headerEnd,
   children,
   footer,
   className,
@@ -62,6 +65,7 @@ export function Dialog({
             <RadixDialog.Title className="min-w-0 flex-1 truncate px-1 text-[15px] leading-5 font-semibold tracking-tight">
               {title}
             </RadixDialog.Title>
+            {headerEnd}
             <RadixDialog.Close asChild>
               <IconButton label={t('Close')} size="sm" className="-mr-1">
                 <X />

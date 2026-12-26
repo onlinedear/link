@@ -528,6 +528,6 @@ describe('BotConnectionsSection row actions', () => {
 
     await fire(findByAttr(container, 'title', translate('zh', 'All platforms ({count})', { count: 1 }))!, 'click')
     expect(findItem(container, 'Today (1)')).toBeDefined()
-    expect(findItem(container, `${translate('zh', 'Today')} (1)`)).toBeUndefined()
+    expect(findItem(container, '今天 (1)')).toBeUndefined()
   })
 })

@@ -1,6 +1,6 @@
 import { RoomDndNotice } from '@/rooms/RoomSidebarList'
 import { type KeyboardEvent } from 'react'
-import { Plus, Search, Settings } from 'lucide-react'
+import { Plus, Search, Settings, Users } from 'lucide-react'
 import { hasSeenOnboarding } from '@/components/onboarding/onboardingState'
 import {
   ArkDrawerToggleSvg,
@@ -168,10 +168,10 @@ export function Sidebar({ onAddBot }: SidebarProps) {
         </IconButton>
         <IconButton
           round
-          label={tr("Peer sync")}
+          label={tr("Computer link")}
           onClick={() => setSettingsOpen(true, 'peer-sync')}
         >
-          <span className="text-[11px] font-semibold">P</span>
+          <Users className="size-4" aria-hidden />
         </IconButton>
         <span className="relative shrink-0">
           <IconButton

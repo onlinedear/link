@@ -10,8 +10,6 @@ import { PeerRoomView } from '@/components/peers/PeerRoomView'
 import { PeerPairingDialog } from '@/components/peers/PeerPairingDialog'
 import { Sidebar } from '@/components/sidebar/Sidebar'
 import { usePeerSelection } from '@/services/peerSelection'
-// Starts the 1-on-1 schedule runner and answers agents' schedule tool calls.
-import '@/store/chatSchedules'
 import { startTaskSync, useTasks } from '@/store/taskStore'
 import { TasksBoard } from '@/components/tasks/TasksBoard'
 import type { LinkDeepLinkAction } from '@shared/linkDeepLink'

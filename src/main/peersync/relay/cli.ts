@@ -24,7 +24,7 @@ function argValue(flag: string): string | undefined {
   return process.argv[index + 1]
 }
 
-function readConfig(): { host: string; port: number; limits: RelayLimitOverrides } {
+function readConfig(): { host: string; port: number; limits: RelayLimitOverrides; trustProxy: boolean } {
   if (process.argv.includes('--help') || process.argv.includes('-h')) {
     process.stdout.write(`PeerSync opaque micro-relay
 
@@ -41,6 +41,7 @@ Environment:
   RELAY_IP_CONNECTION_CAP      Concurrent connections per IP
   RELAY_IDLE_TIMEOUT_MS        Idle disconnect
   RELAY_HANDSHAKE_TIMEOUT_MS   Registration timeout
+  RELAY_TRUST_PROXY            Trust loopback reverse-proxy X-Forwarded-For
 `)
     process.exit(0)
   }
@@ -61,13 +62,14 @@ Environment:
       ipConnectionCap: envInt('RELAY_IP_CONNECTION_CAP'),
       idleTimeoutMs: envInt('RELAY_IDLE_TIMEOUT_MS'),
       handshakeTimeoutMs: envInt('RELAY_HANDSHAKE_TIMEOUT_MS')
-    }
+    },
+    trustProxy: process.env.RELAY_TRUST_PROXY === '1'
   }
 }
 
 async function main(): Promise<void> {
   const config = readConfig()
-  const relay = new OpaqueRelay({ host: config.host, port: config.port, ...config.limits })
+  const relay = new OpaqueRelay({ host: config.host, port: config.port, ...config.limits, trustProxy: config.trustProxy })
   await relay.start()
   process.stdout.write(`PeerSync relay listening on ${relay.url}\n`)
   const shutdown = () => {

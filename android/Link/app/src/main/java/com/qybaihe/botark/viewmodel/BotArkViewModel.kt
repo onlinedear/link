@@ -356,7 +356,8 @@ class BotArkViewModel(application: Application) : AndroidViewModel(application) 
     fun pair(rawUri: String, onSuccess: () -> Unit = {}) {
         val payload = PairingPayload.parse(rawUri)
         if (payload == null) {
-            _uiState.update { it.copy(lastError = tr("二维码格式无效，请扫描电脑端 Link 配对码")) }            return
+            _uiState.update { it.copy(lastError = tr("二维码格式无效，请扫描电脑端 Link 配对码")) }
+            return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(pairingBusy = true, lastError = null) }
@@ -1078,7 +1079,8 @@ class BotArkViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val desktop = state.pairedDesktop
         if (!state.canCreateRooms || desktop == null) {
-            onError(tr("当前电脑端暂不支持新建协作群，请更新 Link 电脑端并重新连接"))            return
+            onError(tr("当前电脑端暂不支持新建协作群，请更新 Link 电脑端并重新连接"))
+            return
         }
         if (state.creatingRoom) return
         val request = CreateRoomRequest(

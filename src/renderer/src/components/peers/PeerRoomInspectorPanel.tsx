@@ -385,7 +385,7 @@ function AttachBot({ roomId }: { roomId: string }) {
       <label className="text-[11.5px] font-medium text-ink-secondary" htmlFor={`bot-name-${roomId}`}>
         {tr('Attach bot')}
       </label>
-      <p className="text-[11.5px] text-ink-muted">{tr('Isolated PeerSync bots send one stateless reply. Adapters that keep history, tools, or files stay unavailable.')}</p>
+      <p className="text-[11.5px] text-ink-muted">{tr('Isolated computer-link bots send one stateless reply. Adapters that keep history, tools, or files stay unavailable.')}</p>
       <input
         id={`bot-name-${roomId}`}
         value={name}

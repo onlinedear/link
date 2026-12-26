@@ -239,13 +239,7 @@ export function RoomInspectorPanel({ room }: { room: CollabRoom }) {
                 <RoomTodos room={room} />
               </Section>
 
-              <Section
-                title={desktopCopy("定时任务", "Scheduled tasks")}
-                count={(room.schedules ?? []).filter((s) => s.status === 'active').length || undefined}
-                flush
-              >
-                <RoomSchedules room={room} />
-              </Section>
+              <RoomSchedules room={room} />
 
               <Section title={desktopCopy("成员", "Members")} count={room.members.length} flush>
                 {memberFeedback && (

@@ -6,6 +6,7 @@ import {
   MOBILE_ROOM_TITLE_MAX_CHARS,
   MOBILE_SYNC_EXTENDED_PLATFORMS_CAPABILITY,
   MOBILE_SYNC_ORCA_PLATFORM_CAPABILITY,
+  MOBILE_SYNC_DESKTOP_CHANNELS_CAPABILITY,
   MOBILE_SYNC_ROOM_CREATE_CAPABILITY,
   MOBILE_SYNC_ROOM_MEMORY_CAPABILITY,
   mobilePlatformsForCapabilities,
@@ -345,16 +346,23 @@ describe('ACP platform gating (Kiro CLI, Claude Code)', () => {
 
   it('advertises the acp-platform-v1 capability name', () => {
     expect(MOBILE_SYNC_ACP_PLATFORM_CAPABILITY).toBe('acp-platform-v1')
+    expect(MOBILE_SYNC_DESKTOP_CHANNELS_CAPABILITY).toBe('desktop-channels-v1')
   })
 
   it('hides each platform group only when its capability is missing', () => {
-    const all = { supportsOrcaPlatform: true, supportsAcpPlatform: true, supportsOpenClawPlatform: true }
+    const all = {
+      supportsOrcaPlatform: true,
+      supportsAcpPlatform: true,
+      supportsOpenClawPlatform: true,
+      supportsDesktopChannels: true
+    }
     expect([...hiddenMobilePlatforms(all)]).toEqual([])
     expect([...hiddenMobilePlatforms({ ...all, supportsAcpPlatform: false })]).toEqual(['kiro', 'claude-code'])
     expect([...hiddenMobilePlatforms({ ...all, supportsOrcaPlatform: false })]).toEqual(['orca'])
     // Phones from before `openclaw-platform-v1` (including those with acp-platform-v1) never see OpenClaw.
-    expect([...hiddenMobilePlatforms({ supportsOrcaPlatform: true, supportsAcpPlatform: true })]).toEqual(['openclaw'])
+    expect([...hiddenMobilePlatforms({ supportsOrcaPlatform: true, supportsAcpPlatform: true })]).toEqual(['openclaw', 'today', 'rooter'])
     expect([...hiddenMobilePlatforms({ ...all, supportsOpenClawPlatform: false })]).toEqual(['openclaw'])
+    expect([...hiddenMobilePlatforms({ ...all, supportsDesktopChannels: false })]).toEqual(['today', 'rooter'])
   })
 
   it('strips ACP entries for an orca-only client but keeps orca', () => {

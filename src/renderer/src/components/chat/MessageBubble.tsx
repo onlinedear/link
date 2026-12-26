@@ -1,6 +1,6 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { memo, useCallback, useMemo, useState } from 'react'
-import { AlertCircle, Check, Clock3, Copy, CornerDownRight, ExternalLink, FileText, Globe, KeyRound, Loader2, Maximize2, RotateCw, Wrench } from 'lucide-react'
+import { AlertCircle, Check, ChevronDown, Clock3, Copy, CornerDownRight, ExternalLink, FileText, Globe, KeyRound, Loader2, Maximize2, RotateCw } from 'lucide-react'
 import type { DsBotSecretRequestView } from '@shared/ipc'
 import { DsBotSecretRequestCard } from '@/components/dsbot/DsBotSecretCard'
 import { cn } from '@/lib/cn'
@@ -18,7 +18,7 @@ import { getMessageMedia, MediaPreview, UserAttachmentItem, WorkspaceImage } fro
 import type { NativeDocumentTarget } from './NativeDocumentDialog'
 import { SessionInteractiveCard } from './SessionInteractiveCard'
 import { triggerShareConversation } from './ShareConversationDialog'
-import { t } from '@/lib/i18n'
+import { plural, t } from '@/lib/i18n'
 import { TurnFilesCard } from './TurnFilesCard'
 import { TurnUsageLabel } from './TurnUsageLabel'
 import { ArtifactSendBackContext, insertIntoComposer } from '@/components/artifact/artifactStore'
@@ -29,6 +29,89 @@ const OPEN_PANEL_SMALL_ICON = <Maximize2 className="size-3 shrink-0" />
 const QUOTE_ICON = <ArkHandoffCurveSvg className="size-3 shrink-0" />
 const COPY_ICON = <Copy className="size-3 shrink-0" />
 const SHARE_ICON = <ArkExportDocSvg className="size-3 shrink-0" />
+
+const NO_CONTENT_PLACEHOLDER = '(no content)'
+
+export function isNoContentPlaceholderText(text: string): boolean {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim().toLowerCase())
+    .filter(Boolean)
+  return lines.length > 0 && lines.every((line) => line === NO_CONTENT_PLACEHOLDER)
+}
+
+function isToolOnlyMessage(message: ChatMessage): boolean {
+  if (message.role !== 'bot') return false
+  const tools = message.tools
+  if (!tools?.length) return false
+  if (tools.some((tool) => tool.name === 'request_secret')) return false
+  if (message.media?.length || message.attachments?.length || message.richWidgets?.length || message.widgets?.length) {
+    return false
+  }
+  if (message.error || message.turnUsage || message.replyQuote) return false
+  return message.text.trim() === '' || isNoContentPlaceholderText(message.text)
+}
+
+function tagTools(tools: ChatToolCall[], sourceId: string): ChatToolCall[] {
+  return tools.map((tool, index) => ({ ...tool, id: `${sourceId}:${index}:${tool.id}` }))
+}
+
+export function mergeConsecutiveToolOnlyMessages(messages: readonly ChatMessage[]): ChatMessage[] {
+  const out: ChatMessage[] = []
+  let pendingTools: ChatToolCall[] = []
+  let pendingFirst: ChatMessage | undefined
+  let pendingLast: ChatMessage | undefined
+
+  const flushPending = () => {
+    if (!pendingFirst || !pendingLast || pendingTools.length === 0) return
+    out.push({
+      id: `tool-group:${pendingFirst.id}:${pendingLast.id}`,
+      botId: pendingFirst.botId,
+      accountId: pendingFirst.accountId,
+      role: 'bot',
+      text: '',
+      createdAt: pendingLast.createdAt,
+      tools: pendingTools
+    })
+    pendingTools = []
+    pendingFirst = undefined
+    pendingLast = undefined
+  }
+
+  for (const message of messages) {
+    if (isToolOnlyMessage(message)) {
+      if (!pendingFirst) pendingFirst = message
+      pendingLast = message
+      pendingTools.push(...tagTools(message.tools ?? [], message.id))
+      continue
+    }
+
+    if (pendingTools.length > 0) {
+      const canAttach =
+        message.role === 'bot' &&
+        Boolean(message.tools?.length) &&
+        !message.tools?.some((tool) => tool.name === 'request_secret')
+      if (canAttach) {
+        out.push({
+          ...message,
+          tools: [...pendingTools, ...tagTools(message.tools ?? [], message.id)]
+        })
+        pendingTools = []
+        pendingFirst = undefined
+        pendingLast = undefined
+      } else {
+        flushPending()
+        out.push(message)
+      }
+      continue
+    }
+
+    out.push(message)
+  }
+
+  flushPending()
+  return out
+}
 
 interface MessageBubbleProps {
   bot?: Bot
@@ -105,42 +188,76 @@ function DeliveryState({ message, onRetry }: Pick<MessageBubbleProps, 'message' 
 }
 
 function ToolChips({ tools }: { tools: ChatToolCall[] }) {
+  const [expanded, setExpanded] = useState(false)
   if (!tools.length) return null
+  const hasError = tools.some((tool) => tool.status === 'errored')
+  const hasRunning = tools.some((tool) => tool.status === 'running')
+  const label = tools.length === 1 ? tools[0].name : plural(t, tools.length, '1 tool', '{n} tools')
+
   return (
-    <ul className="mb-1.5 flex max-w-[78%] flex-col gap-1" aria-label={t('Tools')}>
-      {tools.map((tool) => (
-        <li
-          key={tool.id}
-          className="flex items-center gap-2 rounded-xl border border-line bg-surface px-2.5 py-1.5 text-[12px] text-ink-secondary shadow-soft"
+    <div className="mb-1.5 flex max-w-[78%] flex-col items-start gap-1.5">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+        className="press inline-flex max-w-full items-center gap-2 rounded-full border border-line bg-surface px-2.5 py-1 text-[12px] font-medium text-ink shadow-soft outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-accent-400 focus-visible:ring-offset-1"
+      >
+        {hasError ? (
+          <AlertCircle className="size-3.5 shrink-0 text-status-error" aria-hidden />
+        ) : hasRunning ? (
+          <Loader2 className="size-3.5 shrink-0 animate-spin text-accent-600" aria-hidden />
+        ) : (
+          <Check className="size-3.5 shrink-0 text-status-online" aria-hidden />
+        )}
+        <span className="min-w-0 truncate">{label}</span>
+        <ChevronDown
+          className={cn('size-3.5 shrink-0 text-ink-muted transition-transform', expanded && 'rotate-180')}
+          aria-hidden
+        />
+      </button>
+
+      {expanded && (
+        <ul
+          className="flex w-full flex-col gap-2 rounded-xl border border-line bg-surface p-2.5 text-[12px] text-ink-secondary shadow-soft"
+          aria-label={t('Tools')}
         >
-          {tool.status === 'running' ? (
-            <Loader2 className="size-3.5 shrink-0 animate-spin text-accent-600" aria-hidden />
-          ) : (
-            <Wrench className="size-3.5 shrink-0 text-ink-muted" aria-hidden />
-          )}
-          <span className="min-w-0 flex-1 truncate font-medium text-ink">{tool.name}</span>
-          {tool.toolType && tool.toolType !== tool.name && (
-            <span className="shrink-0 text-ink-muted">{tool.toolType}</span>
-          )}
-          <span className="shrink-0 tabular-nums text-ink-muted">
-            {tool.status === 'running'
-              ? t('Running')
-              : tool.status === 'errored'
-                ? t('Failed')
-                : t('Done')}
-          </span>
-        </li>
-      ))}
-      {tools.some((t) => t.summary) && (
-        <li className="px-1 text-[11px] text-ink-muted">
-          {tools
-            .filter((t) => t.summary)
-            .map((tool) => tool.summary)
-            .join(' · ')}
-        </li>
+          {tools.map((tool) => (
+            <li key={tool.id} className="flex min-w-0 flex-col gap-1">
+              <div className="flex min-w-0 items-center gap-2">
+                <ToolStatusIcon status={tool.status} />
+                <span className="min-w-0 flex-1 truncate font-medium text-ink">{tool.name}</span>
+                {tool.toolType && tool.toolType !== tool.name && (
+                  <span className="shrink-0 text-ink-muted">{tool.toolType}</span>
+                )}
+                <span className="shrink-0 tabular-nums text-ink-muted">
+                  {tool.status === 'running'
+                    ? t('Running')
+                    : tool.status === 'errored'
+                      ? t('Failed')
+                      : t('Done')}
+                </span>
+              </div>
+              {tool.summary && (
+                <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-sunken/50 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-ink-secondary">
+                  {tool.summary}
+                </pre>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
-    </ul>
+    </div>
   )
+}
+
+function ToolStatusIcon({ status }: { status: ChatToolCall['status'] }) {
+  if (status === 'running') {
+    return <Loader2 className="size-3.5 shrink-0 animate-spin text-accent-600" aria-hidden />
+  }
+  if (status === 'errored') {
+    return <AlertCircle className="size-3.5 shrink-0 text-status-error" aria-hidden />
+  }
+  return <Check className="size-3.5 shrink-0 text-status-online" aria-hidden />
 }
 
 function RichWidgets({
@@ -928,6 +1045,8 @@ export const MessageBubble = memo(function MessageBubble({
       })
     : []
   const tools = secretRequests.length > 0 ? allTools.filter((tool) => tool.name !== 'request_secret') : allTools
+  const toolsOnlyPlaceholder = allTools.length > 0 && isNoContentPlaceholderText(message.text)
+  const displayText = toolsOnlyPlaceholder ? '' : message.text
   const media = useMemo(() => getMessageMedia(message), [message])
   const rich = (!mine && message.richWidgets) || []
   const setActiveDocument = useBotStore((s) => s.setActiveDocument)
@@ -1022,14 +1141,15 @@ export const MessageBubble = memo(function MessageBubble({
 
   const isLongMarkdownReport =
     !mine &&
+    !toolsOnlyPlaceholder &&
     message.text.length > 360 &&
     (/(^|\n)#{1,4}\s+|\n\|.+\|\n|```/.test(message.text) || message.text.length > 800)
   const reportTitleMatch = !mine ? /^(?:---[\s\S]*?---\s*)?#+\s+(.+)$/m.exec(message.text) : null
   const reportTitle = reportTitleMatch?.[1]?.replace(/[*`]/g, '').trim() || desktopCopy("文章 / 报告文档", "Articles / Report Documents")
 
   const copyMessageText = () => {
-    if (!message.text) return
-    void navigator.clipboard.writeText(message.text).then(
+    if (!displayText) return
+    void navigator.clipboard.writeText(displayText).then(
       () => {
         setCopiedMsg(true)
         setTimeout(() => setCopiedMsg(false), 1600)
@@ -1088,7 +1208,7 @@ export const MessageBubble = memo(function MessageBubble({
       )}
 
       {/* 3. Message text or structured inline Article / Document Card */}
-      {message.text &&
+      {displayText &&
         (isLongMarkdownReport ? (
           <div className="w-full max-w-[82%] overflow-hidden rounded-2xl border border-line bg-surface shadow-soft">
             {/* Article Card Header */}
@@ -1099,7 +1219,7 @@ export const MessageBubble = memo(function MessageBubble({
                   openDocument({
                     accountId: message.accountId,
                     title: reportTitle,
-                    markdown: message.text,
+                    markdown: displayText,
                     mimeType: 'text/markdown'
                   })
                 }
@@ -1110,11 +1230,11 @@ export const MessageBubble = memo(function MessageBubble({
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[13.5px] font-semibold text-ink">{reportTitle}</span>
-                  <span className="block truncate text-[11px] text-ink-muted">{desktopCopy("Markdown 文章卡片 · ", "Markdown article · ")}{message.text.length}{desktopCopy(" 字 · 支持右侧画布沉浸阅读", " characters · Read in the side panel")}</span>
+                    <span className="block truncate text-[11px] text-ink-muted">{desktopCopy("Markdown 文章卡片 · ", "Markdown article · ")}{displayText.length}{desktopCopy(" 字 · 支持右侧画布沉浸阅读", " characters · Read in the side panel")}</span>
                 </span>
               </button>
               <div className="flex shrink-0 items-center gap-1.5">
-                {message.text.length > 720 && (
+                {displayText.length > 720 && (
                   <button
                     type="button"
                     onClick={() => setArticleExpanded((v) => !v)}
@@ -1129,7 +1249,7 @@ export const MessageBubble = memo(function MessageBubble({
                     openDocument({
                       accountId: message.accountId,
                       title: reportTitle,
-                      markdown: message.text,
+                    markdown: displayText,
                       mimeType: 'text/markdown'
                     })
                   }
@@ -1143,34 +1263,34 @@ export const MessageBubble = memo(function MessageBubble({
             <div
               className={cn(
                 'relative px-5 py-4 text-[14px] leading-[1.68] text-ink',
-                !articleExpanded && message.text.length > 720 && 'max-h-[340px] overflow-hidden'
+                !articleExpanded && displayText.length > 720 && 'max-h-[340px] overflow-hidden'
               )}
             >
               <MarkdownText
-                text={message.text}
+                text={displayText}
                 suppressWorkspaceImages={media.length > 0}
                 onLinkClick={handleMarkdownLinkClick}
                 onFileLinkClick={handleFileLinkClick}
               />
-              {!articleExpanded && message.text.length > 720 && (
+              {!articleExpanded && displayText.length > 720 && (
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-surface via-surface/85 to-transparent" />
               )}
             </div>
 
-            {!articleExpanded && message.text.length > 720 && (
+            {!articleExpanded && displayText.length > 720 && (
               <div className="flex items-center justify-between border-t border-line/70 bg-sunken/25 px-4 py-1.5 text-[11.5px] text-ink-secondary">
                 <button
                   type="button"
                   onClick={() => setArticleExpanded(true)}
                   className="font-medium text-ink-secondary hover:text-ink"
-                >{desktopCopy("点击展开完整长文（共 ", "Expand full text (")}{message.text.length}{desktopCopy(" 字）", " characters)")}</button>
+                >{desktopCopy("点击展开完整长文（共 ", "Expand full text (")}{displayText.length}{desktopCopy(" 字）", " characters)")}</button>
                 <button
                   type="button"
                   onClick={() =>
                     openDocument({
                       accountId: message.accountId,
                       title: reportTitle,
-                      markdown: message.text,
+                    markdown: displayText,
                       mimeType: 'text/markdown'
                     })
                   }
@@ -1189,10 +1309,10 @@ export const MessageBubble = memo(function MessageBubble({
             )}
           >
             {mine ? (
-              message.text
+              displayText
             ) : (
               <MarkdownText
-                text={message.text}
+                text={displayText}
                 suppressWorkspaceImages={media.length > 0}
                 onLinkClick={handleMarkdownLinkClick}
                 onFileLinkClick={handleFileLinkClick}
@@ -1224,7 +1344,7 @@ export const MessageBubble = memo(function MessageBubble({
 
       {/* 4. Media / File / Artifact cards below message text */}
       {!mine && media.length > 0 && (
-        <div className={cn('w-full', message.text && 'mt-2')}>
+        <div className={cn('w-full', displayText && 'mt-2')}>
           <MediaPreview
             parts={media}
             accountId={message.accountId}
@@ -1239,7 +1359,7 @@ export const MessageBubble = memo(function MessageBubble({
 
       {/* 5. Rich widgets / interactive cards / CTA buttons below message text */}
       {!mine && rich.length > 0 && (
-        <div className={cn('w-full', (message.text || media.length > 0) && 'mt-2')}>
+        <div className={cn('w-full', (displayText || media.length > 0) && 'mt-2')}>
           <RichWidgets
             widgets={rich}
             botId={message.botId}
@@ -1295,7 +1415,7 @@ export const MessageBubble = memo(function MessageBubble({
               <DeliveryState message={message} onRetry={onRetry} />
             </div>
           ) : (
-            message.text && (
+            displayText && (
               <div className="flex flex-wrap items-center gap-1">
                 <button
                   type="button"
@@ -1330,7 +1450,7 @@ export const MessageBubble = memo(function MessageBubble({
                     openDocument({
                       accountId: message.accountId,
                       title: reportTitle,
-                      markdown: message.text,
+                      markdown: displayText,
                       mimeType: 'text/markdown'
                     })
                   }

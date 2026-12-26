@@ -6,6 +6,91 @@ import UniformTypeIdentifiers
 
 private let maxVideoAttachmentBytes = 8 * 1024 * 1024
 
+private func isNoContentPlaceholderText(_ text: String) -> Bool {
+    let lines = text
+        .components(separatedBy: .newlines)
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        .filter { !$0.isEmpty }
+    return !lines.isEmpty && lines.allSatisfy { $0 == "(no content)" }
+}
+
+private func isToolOnlyMessage(_ message: SyncedMessage) -> Bool {
+    guard !message.isUser, let tools = message.tools, !tools.isEmpty else { return false }
+    if tools.contains(where: { $0.name == "request_secret" }) { return false }
+    if let media = message.media, !media.isEmpty { return false }
+    if let error = message.error, !error.isEmpty { return false }
+    if message.turnUsage != nil { return false }
+    return message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isNoContentPlaceholderText(message.text)
+}
+
+private func tagTools(_ tools: [SyncedToolCall], sourceId: String) -> [SyncedToolCall] {
+    tools.enumerated().map { index, tool in
+        SyncedToolCall(
+            id: "\(sourceId):\(index):\(tool.id)",
+            name: tool.name,
+            toolType: tool.toolType,
+            status: tool.status,
+            summary: tool.summary
+        )
+    }
+}
+
+private func mergeConsecutiveToolOnlyMessages(_ messages: [SyncedMessage]) -> [SyncedMessage] {
+    var out: [SyncedMessage] = []
+    var pendingTools: [SyncedToolCall] = []
+    var pendingFirst: SyncedMessage?
+    var pendingLast: SyncedMessage?
+
+    func flushPending() {
+        guard let first = pendingFirst, let last = pendingLast, !pendingTools.isEmpty else { return }
+        out.append(
+            SyncedMessage(
+                id: "tool-group:\(first.id):\(last.id)",
+                botId: first.botId,
+                accountId: first.accountId,
+                role: "bot",
+                text: "",
+                createdAt: last.createdAt,
+                tools: pendingTools
+            )
+        )
+        pendingTools = []
+        pendingFirst = nil
+        pendingLast = nil
+    }
+
+    for message in messages {
+        if isToolOnlyMessage(message) {
+            if pendingFirst == nil { pendingFirst = message }
+            pendingLast = message
+            pendingTools.append(contentsOf: tagTools(message.tools ?? [], sourceId: message.id))
+            continue
+        }
+
+        if !pendingTools.isEmpty {
+            let ownTools = message.tools ?? []
+            let canAttach = !message.isUser && !ownTools.isEmpty && !ownTools.contains(where: { $0.name == "request_secret" })
+            if canAttach {
+                var merged = message
+                merged.tools = pendingTools + tagTools(ownTools, sourceId: message.id)
+                out.append(merged)
+                pendingTools = []
+                pendingFirst = nil
+                pendingLast = nil
+            } else {
+                flushPending()
+                out.append(message)
+            }
+            continue
+        }
+
+        out.append(message)
+    }
+
+    flushPending()
+    return out
+}
+
 private struct PreviewableImageItem: Identifiable {
     let id = UUID()
     let image: UIImage
@@ -37,6 +122,10 @@ struct ChatView: View {
 
     private var messages: [SyncedMessage] {
         store.snapshot.messages[botId] ?? []
+    }
+
+    private var displayMessages: [SyncedMessage] {
+        mergeConsecutiveToolOnlyMessages(messages)
     }
 
     private var botApprovals: [PendingApprovalItem] {
@@ -140,7 +229,7 @@ struct ChatView: View {
                             }
                             .padding(.top, 72)
                         } else {
-                            ForEach(messages) { message in
+                            ForEach(displayMessages) { message in
                                 MessageBubbleRow(
                                     message: message,
                                     platform: bot.platformId,
@@ -276,7 +365,8 @@ struct ChatView: View {
                     pendingCaretUTF16: $templateState.pendingCaretUTF16
                 )
                 .padding(.horizontal, 4)
-                .padding(.vertical, 1)
+                .frame(minHeight: 32, alignment: .center)
+                .padding(.vertical, 4)
 
                 if isTyping {
                     Button {
@@ -358,7 +448,7 @@ struct ChatView: View {
 
     private func chatTitle(for bot: SyncedBot) -> some View {
         HStack(spacing: 8) {
-            PlatformIconView(platform: bot.platformId, size: 22)
+            BotAvatarView(bot: bot, size: 26)
             VStack(alignment: .leading, spacing: 1) {
                 Text(bot.name)
                     .font(ArkFont.semibold(14.5))
@@ -492,7 +582,7 @@ struct ChatView: View {
         withAnimation(.easeOut(duration: 0.18)) {
             if isTyping {
                 proxy.scrollTo("typing-indicator", anchor: .bottom)
-            } else if let lastId = messages.last?.id {
+            } else if let lastId = displayMessages.last?.id ?? messages.last?.id {
                 proxy.scrollTo(lastId, anchor: .bottom)
             }
         }
@@ -551,17 +641,18 @@ private struct MessageBubbleRow: View {
     let onOpenImage: (UIImage) -> Void
     let onOpenVideo: (SyncedMediaPart) -> Void
 
+    private var isToolOnlyPlaceholder: Bool {
+        guard let tools = message.tools, !tools.isEmpty else { return false }
+        return isNoContentPlaceholderText(message.text)
+    }
+
     var body: some View {
         HStack(alignment: .bottom) {
             if message.isUser { Spacer(minLength: 48) }
 
             VStack(alignment: message.isUser ? .trailing : .leading, spacing: 6) {
                 if let tools = message.tools, !tools.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(tools) { tool in
-                            ToolCallPill(tool: tool)
-                        }
-                    }
+                    ToolCallGroup(tools: tools)
                 }
 
                 if let media = message.media, !media.isEmpty {
@@ -623,7 +714,7 @@ private struct MessageBubbleRow: View {
                     }
                 }
 
-                if !message.text.isEmpty {
+                if !message.text.isEmpty && !isToolOnlyPlaceholder {
                     let bubbleShape = UnevenRoundedRectangle(
                         topLeadingRadius: 18,
                         bottomLeadingRadius: message.isUser ? 18 : 6,
@@ -631,9 +722,13 @@ private struct MessageBubbleRow: View {
                         topTrailingRadius: 18,
                         style: .continuous
                     )
-                    markdownText(message.text)
-                        .font(ArkFont.regular(13.8))
-                        .lineSpacing(3.5)
+                    Group {
+                        if message.isUser {
+                            InlineMarkdownText(raw: message.text, fontSize: 13.8, lineSpacing: 3.5)
+                        } else {
+                            MarkdownMessageView(raw: message.text, fontSize: 13.8, lineSpacing: 3.5)
+                        }
+                    }
                         .foregroundStyle(message.isUser ? ArkTheme.onInk : .primary)
                         .textSelection(.enabled)
                         .padding(.horizontal, 13)
@@ -665,16 +760,6 @@ private struct MessageBubbleRow: View {
 
             if !message.isUser { Spacer(minLength: 36) }
         }
-    }
-
-    private func markdownText(_ raw: String) -> Text {
-        if let attr = try? AttributedString(
-            markdown: raw,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            return Text(attr)
-        }
-        return Text(raw)
     }
 }
 
@@ -736,31 +821,92 @@ private struct MediaAttachmentPill: View {
     }
 }
 
-private struct ToolCallPill: View {
+private struct ToolCallGroup: View {
+    let tools: [SyncedToolCall]
+    @State private var expanded = false
+
+    private var label: String {
+        if tools.count == 1 { return tools[0].name }
+        return String.localizedStringWithFormat(String(localized: "%lld tools"), Int64(tools.count))
+    }
+
+    private var aggregateStatus: String {
+        if tools.contains(where: { $0.status == "errored" || $0.status == "failed" }) { return "failed" }
+        if tools.contains(where: { $0.status == "running" }) { return "running" }
+        if tools.allSatisfy({ $0.status == "completed" }) { return "completed" }
+        return "unknown"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    ToolStatusIcon(status: aggregateStatus)
+                    Text(label)
+                        .font(ArkFont.mono(10.5))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4.5)
+                .background(ArkTheme.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(tools) { tool in
+                        ToolCallDetailRow(tool: tool)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(ArkTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(ArkTheme.hairline, lineWidth: 0.8)
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+    }
+}
+
+private struct ToolCallDetailRow: View {
     let tool: SyncedToolCall
 
     var body: some View {
-        HStack(spacing: 5) {
-            statusIcon
-            Text(tool.name)
-                .font(ArkFont.mono(10.5))
-                .foregroundStyle(.primary)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                ToolStatusIcon(status: tool.status)
+                Text(tool.name)
+                    .font(ArkFont.mono(10.5))
+                    .foregroundStyle(.primary)
+            }
             if let summary = tool.summary, !summary.isEmpty {
                 Text(summary)
                     .font(ArkFont.regular(11))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4.5)
-        .background(ArkTheme.surface, in: Capsule())
-        .overlay(Capsule().strokeBorder(ArkTheme.hairline, lineWidth: 0.8))
     }
+}
+
+private struct ToolStatusIcon: View {
+    let status: String
 
     @ViewBuilder
-    private var statusIcon: some View {
-        switch tool.status {
+    var body: some View {
+        switch status {
         case "running":
             ProgressView().controlSize(.mini)
         case "completed":

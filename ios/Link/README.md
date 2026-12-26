@@ -1,4 +1,4 @@
-# BotArk for iOS (Native SwiftUI · Zero-Server Companion)
+# BotArk for iOS (Native SwiftUI · Direct + Relay Companion)
 
 <div align="center">
   <table>
@@ -23,11 +23,11 @@
   </table>
 </div>
 
-Native **SwiftUI (iOS 17+)** companion app for **BotArk Desktop**, designed around a **100% Zero-Server** architecture — no cloud account, no relay server, no third-party backend.
+Native **SwiftUI (iOS 17+)** companion app for **BotArk Desktop**. Direct LAN / Tailscale is tried first; when the computer is out of reach, the desktop-selected Link official relay or self-hosted relay can carry the encrypted connection.
 
-## ✨ Two Zero-Server Sync Channels
+## ✨ Two Sync Channels
 
-1. **Channel 1 — Instant QR Pairing over LAN / Hotspot / Tailscale (All 14 Platforms)**
+1. **Channel 1 — Instant QR Pairing over LAN / Hotspot / Tailscale / Relay (All 5 Platforms)**
    - On BotArk Desktop, click the **QR icon** in the left sidebar (or open **Settings → iOS 扫码同步 / Mobile Sync**) and turn on the local sync bridge (`0.0.0.0:19472`).
    - Scan the QR code with **BotArk for iOS**.
    - Your iPhone automatically discovers the fastest reachable LAN or Tailscale IP, completes a single-use pairing handshake, stores its device token in **iOS Keychain**, and opens a live WebSocket bridge.
@@ -71,7 +71,7 @@ xcodebuild test \
 ```
 
 ## 🔐 Security Model
-- **Zero Cloud Servers**: All traffic stays strictly on your local network, personal hotspot, Tailscale mesh, or AirDrop.
+- **Direct-first, optional relay**: Direct LAN, hotspot, Tailscale, and AirDrop stay available. When relay is enabled on the desktop, the phone uses the pairing-advertised official or self-hosted HTTPS relay and falls back to it only when direct hosts are unreachable.
 - **Single-Use QR Pairing**: Each QR code contains a 256-bit single-use `pairToken` (10-minute TTL) and an ephemeral 256-bit AES-256-GCM transfer key (`CryptoKit.AES.GCM.SealedBox(combined:)` binary-compatible with Node.js `crypto`).
 - **Per-Device Revocable Tokens**: Desktop stores only SHA-256 hashes of issued iPhone tokens (`0600` local file) and lets you revoke any paired device in one click.
 - **iOS Hardware Keychain**: Paired desktop tokens and direct Hermes API keys are stored in iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`).

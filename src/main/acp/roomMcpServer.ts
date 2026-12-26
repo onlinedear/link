@@ -141,7 +141,7 @@ export const ROOM_TOOL_DEFS: Array<{ name: AcpRoomToolName; description: string;
   },
   {
     name: 'room_schedules',
-    description: 'List this room\'s scheduled tasks (id, prompt, who it wakes, next run, interval, status).',
+    description: 'List this room\'s scheduled tasks (id, prompt, next run, schedule, status).',
     inputSchema: {
       type: 'object',
       properties: { include_finished: { type: 'boolean', description: 'Also list done, missed and cancelled ones.' } },
@@ -151,10 +151,10 @@ export const ROOM_TOOL_DEFS: Array<{ name: AcpRoomToolName; description: string;
   {
     name: 'room_schedule_create',
     description:
-      'Schedule a task in this room: at the time, Link posts "⏰ scheduled task: <prompt>" that wakes the member (you by default). ' +
+      'Schedule a task in this room: at the time, Link sends the prompt as a new room brief (mentioning the member, you by default). ' +
       'Use it when the user asks to remind, check or do something later or repeatedly. Give exactly one of `at` or `in_minutes` for the first run; ' +
-      'add `every_minutes` (at least 5) to repeat, optionally until `until` or for `max_runs` runs (at most 288). ' +
-      'A run more than 10 minutes late (computer asleep or Link closed) is skipped, not made up. Only for requests from the room owner.',
+      'add `every_minutes` (at least 5) to repeat (1440 becomes a daily schedule at the first-run local time, 10080 a weekly one). ' +
+      'Runs missed while Link is closed are skipped. Only for requests from the room owner.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -162,8 +162,6 @@ export const ROOM_TOOL_DEFS: Array<{ name: AcpRoomToolName; description: string;
         at: { type: 'string', description: 'Local time like "2026-12-22 09:00", or ISO 8601 with an offset.' },
         in_minutes: { type: 'number', description: 'First run this many minutes from now.' },
         every_minutes: { type: 'integer', minimum: 5, description: 'Repeat interval in minutes.' },
-        until: { type: 'string', description: 'Stop repeating after this local / ISO time.' },
-        max_runs: { type: 'integer', minimum: 1, maximum: 288 },
         member: { type: 'string', description: 'Member name to wake; defaults to you.' }
       },
       required: ['prompt'],
@@ -199,10 +197,10 @@ export const CHAT_TOOL_DEFS: typeof ROOM_TOOL_DEFS = ROOM_TOOL_DEFS.filter((t) =
   return {
     ...t,
     description:
-      'Schedule a task in this Link chat: at the time, Link sends you "⏰ scheduled task: <prompt>" as a message, and you do it then. ' +
+      'Schedule a task in this Link chat: at the time, Link sends the prompt as a message and you do it then. ' +
       'Use it when the user asks you to remind, check or do something later or repeatedly, instead of promising to remember. ' +
-      'Give exactly one of `at` or `in_minutes` for the first run; add `every_minutes` (at least 5) to repeat, optionally until `until` or for `max_runs` runs (at most 288). ' +
-      'A run more than 10 minutes late (computer asleep or Link closed) is skipped, not made up.',
+      'Give exactly one of `at` or `in_minutes` for the first run; add `every_minutes` (at least 5) to repeat (1440 becomes a daily schedule at the first-run local time, 10080 a weekly one). ' +
+      'Runs missed while Link is closed are skipped.',
     inputSchema: { ...t.inputSchema, properties }
   }
 })

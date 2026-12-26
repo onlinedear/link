@@ -62,7 +62,7 @@ export const PLATFORMS: readonly PlatformDescriptor[] = [
   {
     id: 'qwen',
     name: 'Qwen (API Key)',
-    description: 'Alibaba DashScope 千问 API Key · 流式对话与本地会话历史',
+    description: 'Alibaba DashScope Qwen API Key · 流式对话与本地会话历史',
     availability: 'available',
     monogram: 'Qw',
     homeUrl: 'https://dashscope.console.aliyun.com',
@@ -71,7 +71,7 @@ export const PLATFORMS: readonly PlatformDescriptor[] = [
   {
     id: 'doubao',
     name: 'Doubao (API Key)',
-    description: '火山方舟豆包 API Key · 流式对话与本地会话历史',
+    description: '火山方舟 Doubao API Key · 流式对话与本地会话历史',
     availability: 'available',
     monogram: 'Db',
     homeUrl: 'https://ark.volcengine.com',

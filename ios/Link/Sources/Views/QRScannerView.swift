@@ -171,10 +171,10 @@ struct QRScannerSheet: View {
 
     private var zeroServerTipsCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(String(localized: "Direct Connection, No Relay"), systemImage: "lock.shield.fill")
+            Label(String(localized: "End-to-End Encrypted"), systemImage: "lock.shield.fill")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.green)
-            Text(String(localized: "Pair over the same Wi-Fi network, a hotspot, or Tailscale. Use a trusted network: the bridge itself uses HTTP and does not use a third-party relay."))
+            Text(String(localized: "Pair over the same Wi-Fi network, a hotspot, or Tailscale. If relay is enabled on your computer, pairing can also use the official or self-hosted relay."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

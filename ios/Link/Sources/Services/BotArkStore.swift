@@ -550,13 +550,16 @@ public final class BotArkStore {
                 }
                 return
             } catch DesktopBridgeError.unauthorized {
+                guard !Task.isCancelled, pairedDesktop?.deviceId == expectedDeviceId else { return }
                 lastError = DesktopBridgeError.unauthorized.localizedDescription
                 connectionState = .offline(hostName: desktop.hostName)
                 return
             } catch {
+                guard !Task.isCancelled, pairedDesktop?.deviceId == expectedDeviceId else { return }
                 lastError = error.localizedDescription
             }
         }
+        guard !Task.isCancelled, pairedDesktop?.deviceId == expectedDeviceId else { return }
         connectionState = .offline(hostName: desktop.hostName)
         scheduleReconnect()
     }

@@ -31,23 +31,13 @@ struct BotListView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            ArkTheme.canvas.ignoresSafeArea()
+        NavigationStack {
+            ZStack(alignment: .top) {
+                ArkTheme.canvas.ignoresSafeArea()
+                ArkTheme.pageGlow
+                    .frame(height: 220)
+                    .ignoresSafeArea()
 
-            // Subtle ambient prismatic top glow (BotArk signature atmosphere)
-            LinearGradient(
-                colors: [
-                    ArkTheme.prismBlue.opacity(0.06),
-                    ArkTheme.prismViolet.opacity(0.03),
-                    .clear
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .frame(height: 220)
-            .ignoresSafeArea()
-
-            NavigationStack {
                 VStack(spacing: 0) {
                     if store.snapshot.bots.isEmpty {
                         signatureOnboarding
@@ -55,19 +45,19 @@ struct BotListView: View {
                         workspaceFeed
                     }
                 }
-                .modifier(HeaderToolbar(leading: { headerBrand }, onAdd: { showAddPicker = true }, onScan: { showQRScanner = true }, onSettings: { showSettings = true }))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(.hidden, for: .navigationBar)
-                .background(Color.clear)
-                .sheet(isPresented: $showTasks) {
-                    TasksBoardView(store: store, onOpenChat: onSelectBot)
-                }
-                .task {
-                    // Device test hook (like the other BOTARK_TEST_* switches): open the task board.
-                    if ProcessInfo.processInfo.environment["BOTARK_TEST_OPEN_TASKS"] != nil {
-                        try? await Task.sleep(nanoseconds: 1_500_000_000)
-                        showTasks = true
-                    }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+            .modifier(HeaderToolbar(leading: { headerBrand }, onAdd: { showAddPicker = true }, onScan: { showQRScanner = true }, onSettings: { showSettings = true }))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .sheet(isPresented: $showTasks) {
+                TasksBoardView(store: store, onOpenChat: onSelectBot)
+            }
+            .task {
+                // Device test hook (like the other BOTARK_TEST_* switches): open the task board.
+                if ProcessInfo.processInfo.environment["BOTARK_TEST_OPEN_TASKS"] != nil {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    showTasks = true
                 }
             }
         }
@@ -234,11 +224,11 @@ struct BotListView: View {
                 .padding(.horizontal, 18)
                 .padding(.top, 16)
 
-                Text(String(localized: "Direct access · Separate sessions · No relay servers"))
+                Text(String(localized: "Direct access · Separate sessions · Encrypted sync"))
                     .font(ArkFont.mono(10))
                     .foregroundStyle(.tertiary)
                     .padding(.top, 14)
-                    .padding(.bottom, 92)
+                    .padding(.bottom, 88)
             }
         }
     }
@@ -305,7 +295,7 @@ struct BotListView: View {
                 }
             }
             .padding(.horizontal, 18)
-            .padding(.bottom, 86) // clear floating dock cleanly
+            .padding(.bottom, 88) // clear floating dock cleanly
         }
         .refreshable {
             await store.reconnectDesktop()

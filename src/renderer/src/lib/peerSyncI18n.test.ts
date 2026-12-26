@@ -97,7 +97,31 @@ const PEER_STRINGS = [
   'Relay connected',
   'Relay error',
   'Relay off',
-  'Use a self-hosted relay only when direct LAN or Tailscale dialing cannot reach the other desktop. The relay forwards ciphertext and never stores messages.'
+  'Use a self-hosted relay only when direct LAN or Tailscale dialing cannot reach the other desktop. The relay forwards ciphertext and never stores messages.',
+  'PeerSync relay',
+  'Use a relay only when direct LAN or Tailscale dialing cannot reach the other desktop. The relay forwards ciphertext and never stores messages.',
+  'Link relay',
+  'Use the Link server',
+  'This computer',
+  'Run a relay on this computer',
+  'Self-hosted URL',
+  'Use your own relay URL',
+  'The local relay listens on port 38472 and uses the LAN or Tailscale address shown below.',
+  'Local relay address',
+  'Enable relay and start Peer Sync to see the local address.',
+  'Relay URL',
+  'Relay URL is required',
+  'Local relay port',
+  'Use a port from 1024 to 65535, except 19472 and 38471.',
+  'Deploy to my server',
+  'Installs PeerSync relay, systemd, and Caddy with automatic HTTPS. The server needs Linux, systemd, passwordless SSH, and TCP 80/443 open.',
+  'SSH host (alias from ~/.ssh/config, or user@host)',
+  'Public domain',
+  'The domain must already point to this server.',
+  'Deploy',
+  'Deploying…',
+  'Connecting over SSH and deploying to the server. This can take a few minutes…',
+  'Deployed and enabled'
 ]
 
 describe('PeerSync copy', () => {

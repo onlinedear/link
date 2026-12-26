@@ -1,6 +1,6 @@
 # PeerSync: BotArk-to-BotArk messaging
 
-**Status:** PR 4 adds an optional self-hosted opaque micro-relay. Direct LAN / Tailscale remains primary.
+**Status:** PR 4 adds an optional opaque micro-relay (Link-hosted, local, or self-hosted). Direct LAN / Tailscale remains primary.
 **Upstream:** [qybaihe/botark#175](https://github.com/qybaihe/botark/issues/175). P0 clarifications below are decided. P1 items are gates on later PRs.
 
 Two BotArk profiles pair and exchange human DMs. Later, each owner can dispatch **their own** local bots into a shared room. Platform logins never leave the machine that holds them.
@@ -28,7 +28,7 @@ Two BotArk profiles pair and exchange human DMs. Later, each owner can dispatch 
 
 **Goals.** Short-lived invite/QR, mutual accept, revoke. Human-only DM over a direct socket. An authenticated `hello` that ignores unknown future types. Remote input stays tainted at a main-process boundary.
 
-**Non-goals.** Replacing mobile sync or copying a peer identity onto a phone ([#110](https://github.com/qybaihe/botark/issues/110)). A BotArk cloud account or a hosted relay. Sharing any platform token. Writing peer chats into local collaboration rooms. Korean locale (its own PR).
+**Non-goals.** Replacing mobile sync or copying a peer identity onto a phone ([#110](https://github.com/qybaihe/botark/issues/110)). A BotArk cloud account. Sharing any platform token. Writing peer chats into local collaboration rooms. Korean locale (its own PR).
 
 | PR | Lands | Behavior |
 | --- | --- | --- |
@@ -121,9 +121,9 @@ Not a `CollabRoom`. Do not call `addMemberToRoom`, `submitBrief`, or `memberRepl
 3. **Replay and tombstones.** Seen envelope ids survive reconnect. A local revocation tombstone rejects that static key even if the peer never sends `pair.revoke`. Inbound `pair.revoke` does not wipe local history.
 4. **SAS and transport.** The 6-digit SAS (`hkdfSync` over the handshake hash) is a human check **on top of** the full QR key. It is not a standalone authenticator for a short code. DMs stay blocked until both owners Accept. Enforce the socket limits in §3. PR 4 adds per-recipient relay rate caps. The relay has no accounts and no vault; it forwards an opaque frame and forgets it.
 
-## 6. Optional self-hosted micro-relay (PR 4)
+## 6. Optional micro-relay (PR 4)
 
-The relay is opt-in and off by default. BotArk never ships a hosted relay URL. A desktop that has a relay configured still dials LAN / Tailscale first and falls back to the relay only when that direct socket is unreachable.
+The relay is opt-in and off by default. Link offers its own relay at `wss://link.cn.com/peer-sync-relay/v1`; users can also run a local relay on this computer or enter a self-hosted URL. A desktop that has a relay configured still dials LAN / Tailscale first and falls back to the relay only when that direct socket is unreachable.
 
 The relay process (`src/main/peersync/relay/`, `npm run peer-sync-relay`) has no user database, no credentials, and no disk writes. It keeps only the currently connected mailboxes in memory. After a frame is forwarded it is gone.
 

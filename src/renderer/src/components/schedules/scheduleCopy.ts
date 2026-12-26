@@ -1,7 +1,7 @@
 /** Canonical English source keys used by the local schedules UI and notifications. */
 export const SCHEDULE_COPY_KEYS = [
   'Schedules',
-  'Run prompts or room briefs automatically while BotArk is open. No background daemon runs when BotArk is closed.',
+  'Run prompts or room briefs automatically while Link is open. No background daemon runs when Link is closed.',
   'Schedules are available in the desktop app.',
   'New schedule',
   'Edit schedule',
@@ -81,7 +81,7 @@ export const SCHEDULE_COPY_KEYS = [
   'Target is busy with an active turn.',
   'Target account is offline.',
   'Target bot or room no longer exists.',
-  'Scheduled time passed while BotArk was away.',
+  'Scheduled time passed while Link was away.',
   'Prompt sent.',
   'Open schedule history for details.',
   'Target bot no longer exists',

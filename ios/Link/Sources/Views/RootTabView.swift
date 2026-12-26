@@ -222,6 +222,16 @@ struct RootTabView: View {
             if ProcessInfo.processInfo.environment["BOTARK_TEST_OPEN_SETTINGS"] != nil {
                 showSettings = true
             }
+            if ProcessInfo.processInfo.environment["BOTARK_TEST_OPEN_ADD_PICKER"] != nil {
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                showAddPicker = true
+            }
+            if let scannerDelay = ProcessInfo.processInfo.environment["BOTARK_TEST_OPEN_SCANNER"], !scannerDelay.isEmpty {
+                if let delayMs = Double(scannerDelay), delayMs > 1 {
+                    try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+                }
+                showQRScanner = true
+            }
             // E2E hook: answer the first pending desktop approval the same way a tap on the card would.
             if let wanted = ProcessInfo.processInfo.environment["BOTARK_TEST_DECIDE_PENDING"], !wanted.isEmpty {
                 for _ in 0..<360 {

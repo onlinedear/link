@@ -215,21 +215,25 @@ export class MobileRelayTunnel {
    */
   private async verify(child: ChildProcess): Promise<void> {
     const fetchImpl: Fetch = this.opts.fetchImpl ?? ((url, init) => fetch(url, init))
+    const publicUrl = this.config.publicUrl
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 10_000)
+    let verified = false
+    let lastError: string | undefined
     try {
-      const res = await fetchImpl(`${this.config.publicUrl}/api/mobile/v1/ping`, { signal: controller.signal })
-      this.verified = res.ok
-      this.lastError = res.ok ? undefined : `${this.config.publicUrl} answered HTTP ${res.status}: check the reverse-proxy route`
+      const res = await fetchImpl(`${publicUrl}/api/mobile/v1/ping`, { signal: controller.signal })
+      verified = res.ok
+      lastError = res.ok ? undefined : `${publicUrl} answered HTTP ${res.status}: check the reverse-proxy route`
     } catch (err) {
-      this.verified = false
-      this.lastError = `${this.config.publicUrl} unreachable: ${err instanceof Error ? err.message : String(err)}`
+      lastError = `${publicUrl} unreachable: ${err instanceof Error ? err.message : String(err)}`
     } finally {
       clearTimeout(timer)
     }
     if (this.child !== child || this.status !== 'up') return
+    this.verified = verified
+    this.lastError = lastError
     this.emit()
-    if (!this.verified) {
+    if (!verified) {
       const delay = this.verifyRetryMs
       this.verifyRetryMs = Math.min(this.verifyRetryMs * 2, RETRY_MAX_MS)
       this.verifyTimer = setTimeout(() => {

@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/Button'
 import { NotionAvatar, type BotColorId } from '@/components/ui/NotionAvatar'
 import { IconButton } from '@/components/ui/IconButton'
 import { PlatformGlyph } from '@/components/ui/PlatformGlyph'
+import brandIcon from '@/assets/brand/link-icon.png'
 import { runtimePlatform } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
 import { useT } from '@/lib/i18n'
@@ -43,6 +44,12 @@ interface PlatformGuideItem {
   settingsTab:
     | 'grok-accounts'
     | 'muse-accounts'
+    | 'qwen-accounts'
+    | 'doubao-accounts'
+    | 'orca-accounts'
+    | 'openclaw-accounts'
+    | 'today-accounts'
+    | 'rooter-accounts'
     | 'hark-accounts'
     | 'dot-accounts'
     | 'gemini-accounts'
@@ -231,6 +238,84 @@ const PLATFORM_GUIDE_ITEMS: PlatformGuideItem[] = [
     ],
     shape: 'star',
     color: 'violet',
+  },
+  {
+    id: 'qwen',
+    title: 'Qwen (API Key)',
+    settingsTab: 'qwen-accounts',
+    accountRule: "Each API key profile is an independent Qwen bot.",
+    importMethods: "Enter a Qwen API key, test the connection, and choose a model.",
+    workbenchCards: [
+      { title: "Model and system instruction", summary: "Pick a Qwen model and edit its system instruction for the current account." },
+      { title: "Conversations", summary: "Switch, rename, or delete local Qwen conversations." }
+    ],
+    shape: 'sparkle',
+    color: 'green',
+  },
+  {
+    id: 'doubao',
+    title: 'Doubao (API Key)',
+    settingsTab: 'doubao-accounts',
+    accountRule: "Each API key profile is an independent Doubao bot.",
+    importMethods: "Enter a Volcengine Ark API key, test the connection, and choose a model.",
+    workbenchCards: [
+      { title: "Model and system instruction", summary: "Pick a Doubao model and edit its system instruction for the current account." },
+      { title: "Conversations", summary: "Switch, rename, or delete local Doubao conversations." }
+    ],
+    shape: 'star',
+    color: 'orange',
+  },
+  {
+    id: 'orca',
+    title: 'Orca',
+    settingsTab: 'orca-accounts',
+    accountRule: "One Link bot is bound to one Orca bot on one local or paired Orca host.",
+    importMethods: "Install the Orca CLI, then pick a bot from your local or paired Orca host.",
+    workbenchCards: [
+      { title: "Bot overview", summary: "See the bound Orca bot and its connection to the Orca host." },
+      { title: "Synced chat history", summary: "Read recent Home chat messages and send new prompts through the orca CLI." }
+    ],
+    shape: 'blob',
+    color: 'cyan',
+  },
+  {
+    id: 'openclaw',
+    title: 'OpenClaw',
+    settingsTab: 'openclaw-accounts',
+    accountRule: "Each OpenClaw account connects to one self-hosted gateway.",
+    importMethods: "Connect a self-hosted OpenClaw gateway, either locally or from the phone.",
+    workbenchCards: [
+      { title: "Gateway overview", summary: "See the OpenClaw gateway connection and the account’s working directory." },
+      { title: "ACP chat and tools", summary: "Chat through the OpenClaw gateway with streamed replies and tool calls." }
+    ],
+    shape: 'clover',
+    color: 'red',
+  },
+  {
+    id: 'today',
+    title: 'Today',
+    settingsTab: 'today-accounts',
+    accountRule: "Each Today credential is one Today personal assistant bot.",
+    importMethods: "Sign in to the Today desktop app, then import its credential into Link.",
+    workbenchCards: [
+      { title: "Today account status", summary: "Recheck the connection or import the credential again from the Today desktop app." },
+      { title: "Personal assistant chat", summary: "Chat with the Today personal agent using its native conversation API." }
+    ],
+    shape: 'sparkle',
+    color: 'blue',
+  },
+  {
+    id: 'rooter',
+    title: 'Rooter',
+    settingsTab: 'rooter-accounts',
+    accountRule: "Each Rooter account is one BOSS SSO web assistant bot.",
+    importMethods: "Sign in with your company BOSS account in the built-in browser window.",
+    workbenchCards: [
+      { title: "Rooter account overview", summary: "Check connection status and manage the signed-in company account." },
+      { title: "BOSS assistant chat", summary: "Chat with Rooter’s AI assistant over its streaming API." }
+    ],
+    shape: 'crystal',
+    color: 'red',
   }
 ]
 
@@ -289,6 +374,12 @@ function FullScreenGuideBody({
       | 'overview'
       | 'grok-accounts'
       | 'muse-accounts'
+      | 'qwen-accounts'
+      | 'doubao-accounts'
+      | 'orca-accounts'
+      | 'openclaw-accounts'
+      | 'today-accounts'
+      | 'rooter-accounts'
       | 'hark-accounts'
       | 'dot-accounts'
       | 'gemini-accounts'
@@ -317,8 +408,8 @@ function FullScreenGuideBody({
         )}
       >
         <div className="no-drag flex items-center gap-2.5">
-          <span className="grid size-8 place-items-center rounded-xl bg-surface ring-1 ring-line">
-            <NotionAvatar seed={`guide-${activeSpec.id}`} variant={activeSpec.shape} color={activeSpec.color} sizePx={24} />
+          <span className="grid size-8 place-items-center overflow-hidden rounded-xl bg-surface ring-1 ring-line">
+            <img src={brandIcon} alt="" draggable={false} className="size-[22px] select-none" />
           </span>
           <span className="text-[14px] font-semibold tracking-tight text-ink">{tr("Link guide")}</span>
         </div>

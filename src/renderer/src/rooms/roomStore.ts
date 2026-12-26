@@ -61,18 +61,6 @@ import { requestedTool } from './toolRequests'
 import { finishRun, markEnded, markRunning, syncQueued, type RoomDispatch, type RoomDispatchRun } from './dispatches'
 import { buildCurationPrompt, curationDue, curatorFor, parseCuration, withCuratedNotes, type RoomCuration } from './memoryCuration'
 import { bindRoomTools, clearTurnSignal, hasTurnSignal, takeTurnSignal } from './roomTools'
-import {
-  createSchedule,
-  dueAction,
-  liveSchedules,
-  pauseSchedule,
-  resumeSchedule,
-  sanitizeSchedules,
-  schedulePost,
-  SCHEDULE_ROOM_LIMIT,
-  type RoomSchedule,
-  type ScheduleInput
-} from './schedules'
 
 export interface RoomTurnProgress {
   turn: number
@@ -257,7 +245,6 @@ export const useRooms = create<RoomState>()(
                     r.finalId && m?.id === r.finalId ? { ...m, final: true } : m
                   ) : [],
                   todos: sanitizeTodos(r.todos),
-                  schedules: sanitizeSchedules(r.schedules),
                   ...(curation ? { curation } : {}),
                   mode: r.mode === 'manual' ? ('manual' as const) : ('auto' as const),
                   limit: typeof r.limit === 'number' && r.limit > 0 ? r.limit : 6,
@@ -2162,80 +2149,6 @@ const unbindRoomTools = bindRoomTools(
 )
 import.meta.hot?.dispose(unbindRoomTools)
 
-// ---- Scheduled tasks (rooms/schedules.ts) ----------------------------------
-
-function patchSchedule(roomId: string, scheduleId: string, fn: (s: RoomSchedule) => RoomSchedule): void {
-  update(roomId, (r) => ({ ...r, schedules: (r.schedules ?? []).map((s) => (s.id === scheduleId ? fn(s) : s)) }))
-}
-
-/** Human-created schedule from the room panel. */
-export function addRoomSchedule(roomId: string, input: Omit<ScheduleInput, 'by'>): { ok: true } | { ok: false; error: string } {
-  const room = roomById(roomId)
-  if (!room) return { ok: false, error: '群聊不存在' }
-  if (!room.members.some((m) => m.botId === input.memberBotId)) return { ok: false, error: '请选择要唤醒的成员' }
-  if (liveSchedules(room.schedules).length >= SCHEDULE_ROOM_LIMIT) {
-    return { ok: false, error: `每个群聊最多 ${SCHEDULE_ROOM_LIMIT} 个进行中的定时任务` }
-  }
-  const created = createSchedule(createId('sched'), { ...input, by: 'User' }, Date.now())
-  if (!created.ok) return created
-  update(roomId, (r) => ({ ...r, schedules: [...(r.schedules ?? []), created.value] }))
-  return { ok: true }
-}
-
-export function pauseRoomSchedule(roomId: string, scheduleId: string): void {
-  patchSchedule(roomId, scheduleId, (s) => {
-    const paused = pauseSchedule(s)
-    return paused.ok ? paused.value : s
-  })
-}
-
-/** Returns why it could not resume (`time-passed` / `ended`), or undefined on success. */
-export function resumeRoomSchedule(roomId: string, scheduleId: string): string | undefined {
-  const schedule = roomById(roomId)?.schedules?.find((s) => s.id === scheduleId)
-  if (!schedule) return 'missing'
-  const resumed = resumeSchedule(schedule, Date.now())
-  if (!resumed.ok) return resumed.error
-  patchSchedule(roomId, scheduleId, () => resumed.value)
-  return undefined
-}
-
-export function cancelRoomSchedule(roomId: string, scheduleId: string): void {
-  patchSchedule(roomId, scheduleId, (s) => (s.status === 'active' ? { ...s, status: 'cancelled', paused: false } : s))
-}
-
-/** Drop finished, cancelled and missed schedules from the list. */
-export function clearFinishedRoomSchedules(roomId: string): void {
-  update(roomId, (r) => {
-    const schedules = (r.schedules ?? []).filter((s) => s.status === 'active')
-    return { ...r, schedules: schedules.length ? schedules : undefined }
-  })
-}
-
-/**
- * One pass of the runner: fire due schedules, skip periodic runs of busy rooms, mark
- * runs more than 10 minutes late as missed. The schedule is advanced before the post
- * is sent, so a slow round never fires the same slot twice. Exported for tests.
- */
-export function runDueRoomSchedules(now = Date.now()): void {
-  for (const room of useRooms.getState().rooms) {
-    for (const schedule of room.schedules ?? []) {
-      if (schedule.status !== 'active') continue
-      const action = dueAction(schedule, now, runs.has(room.id))
-      if (action.kind === 'wait') continue
-      const member = room.members.find((m) => m.botId === schedule.memberBotId)
-      if (action.kind === 'fire' && !member) {
-        // The member left the room: stop the schedule instead of waking someone else.
-        patchSchedule(room.id, schedule.id, (s) => ({ ...s, status: 'cancelled', lastRunAt: now, lastResult: 'missed' }))
-        continue
-      }
-      patchSchedule(room.id, schedule.id, () => action.next)
-      if (action.kind === 'fire' && member) {
-        void submitBrief(room.id, schedulePost(schedule, member.name)).catch(() => undefined)
-      }
-    }
-  }
-}
-
 export function setRoomCuration(roomId: string, patch: Partial<RoomCuration>): void {
   update(roomId, (r) => ({ ...r, curation: { enabled: false, ...r.curation, ...patch } }))
 }
@@ -2299,13 +2212,12 @@ export function runDueCurations(now = Date.now()): void {
   if (room) void curateRoomMemory(room.id, now)
 }
 
-const SCHEDULE_TICK_MS = 20_000
-let scheduleTimer: ReturnType<typeof setInterval> | undefined
+const CURATION_TICK_MS = 20_000
+let curationTimer: ReturnType<typeof setInterval> | undefined
 if (typeof window !== 'undefined' && typeof setInterval === 'function' && !import.meta.env?.VITEST) {
   // The window only hides on close, so the renderer (and this timer) stays alive.
-  scheduleTimer = setInterval(() => {
-    runDueRoomSchedules()
+  curationTimer = setInterval(() => {
     runDueCurations()
-  }, SCHEDULE_TICK_MS)
+  }, CURATION_TICK_MS)
 }
-import.meta.hot?.dispose(() => { if (scheduleTimer) clearInterval(scheduleTimer) })
+import.meta.hot?.dispose(() => { if (curationTimer) clearInterval(curationTimer) })

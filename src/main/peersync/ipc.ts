@@ -2,18 +2,45 @@
  * Desktop IPC for human PeerSync DMs.
  * The sender must be a desktop window's main frame, same check as `registerWorkspaceIpc`.
  */
+import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
-import { PEER_SYNC_CHANNELS, type PeerInbound, type PeerSyncStateView } from '@shared/peerSync'
+import {
+  PEER_SYNC_CHANNELS,
+  PEER_SYNC_RELAY_DEFAULT_PORT,
+  type PeerInbound,
+  type PeerRelayConfig,
+  type PeerRelayDeployResult,
+  type PeerRelayServer,
+  type PeerRelayServerProbeResult,
+  type PeerRelayUrlValidation,
+  type PeerSyncStateView
+} from '@shared/peerSync'
 import { nativeDisplayCopy } from '../nativeDisplayCopy'
 import { isPeerSyncError } from './errors'
 import { PeerSyncIdentity, safeStorageIdentityBox } from './identity'
+import { deployPeerSyncRelay, listRelayDeployServers, probePeerSyncRelayServer } from './relay-deploy'
+import { normalizeRelayUrl } from './relay/url'
 import { PeerSyncService } from './service'
 
 let registered = false
 let service: PeerSyncService | null = null
 let disabledReason: string | null = null
 let opening: Promise<PeerSyncService> | null = null
+let relayDeploy: Promise<PeerRelayDeployResult> | null = null
+
+function resolveRelayBundlePath(): string | null {
+  const candidates = [join(app.getAppPath(), 'out', 'resources', 'peer-sync-relay.mjs')]
+  if (process.resourcesPath) candidates.push(join(process.resourcesPath, 'peer-sync-relay.mjs'))
+  for (const candidate of candidates) {
+    try {
+      if (statSync(candidate).isFile()) return candidate
+    } catch {
+      /* try the next packaged location */
+    }
+  }
+  return null
+}
 
 export function assertPeerSyncDesktopWindow(event: IpcMainInvokeEvent): void {
   const win = BrowserWindow.getAllWindows().find((item) => !item.isDestroyed() && item.webContents === event.sender)
@@ -38,7 +65,15 @@ function idleState(): PeerSyncStateView {
     localBots: [],
     pendingBots: [],
     botApprovals: [],
-    relay: { enabled: false, url: null, status: 'off', error: null }
+    relay: {
+      enabled: false,
+      mode: 'official',
+      url: null,
+      selfHostedUrl: null,
+      localPort: PEER_SYNC_RELAY_DEFAULT_PORT,
+      status: 'off',
+      error: null
+    }
   }
 }
 
@@ -269,12 +304,57 @@ export function registerPeerSyncIpc(): void {
     return (await openService()).revokeBotCert(roomId, certId)
   })
 
-  ipcMain.handle(PEER_SYNC_CHANNELS.setRelay, async (event, enabled: unknown, url: unknown) => {
+  ipcMain.handle(PEER_SYNC_CHANNELS.setRelay, async (event, input: unknown) => {
     assertPeerSyncDesktopWindow(event)
-    if (typeof enabled !== 'boolean') throw new TypeError('enabled must be a boolean')
-    if (url !== null && typeof url !== 'string') throw new TypeError('url must be a string or null')
-    if (typeof url === 'string' && url.length > 300) throw new TypeError('url is too long')
-    return (await openService()).setRelay(enabled, url)
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('relay config must be an object')
+    const config = input as Record<string, unknown>
+    if (typeof config.enabled !== 'boolean') throw new TypeError('enabled must be a boolean')
+    if (config.mode !== 'official' && config.mode !== 'local' && config.mode !== 'self-hosted') {
+      throw new TypeError('mode must be official, local, or self-hosted')
+    }
+    if (config.url !== null && typeof config.url !== 'string') throw new TypeError('url must be a string or null')
+    if (typeof config.url === 'string' && config.url.length > 300) throw new TypeError('url is too long')
+    if (typeof config.localPort !== 'number') throw new TypeError('localPort must be a number')
+    return (await openService()).setRelay({
+      enabled: config.enabled,
+      mode: config.mode,
+      url: config.url,
+      localPort: config.localPort
+    } satisfies PeerRelayConfig)
+  })
+
+  ipcMain.handle(PEER_SYNC_CHANNELS.validateRelayUrl, (event, raw: unknown): PeerRelayUrlValidation => {
+    assertPeerSyncDesktopWindow(event)
+    if (typeof raw !== 'string') return { ok: false, error: 'Relay URL must be a string' }
+    const text = raw.trim()
+    if (!text) return { ok: false, error: 'Relay URL is required' }
+    try {
+      return { ok: true, url: normalizeRelayUrl(text).href }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'Relay URL is invalid' }
+    }
+  })
+
+  ipcMain.handle(PEER_SYNC_CHANNELS.deployRelay, async (event, input: unknown): Promise<PeerRelayDeployResult> => {
+    assertPeerSyncDesktopWindow(event)
+    if (relayDeploy) return { ok: false, error: 'Another relay deployment is already running' }
+    const bundlePath = resolveRelayBundlePath()
+    if (!bundlePath) return { ok: false, error: 'Relay deploy bundle is missing; rebuild Link.' }
+    const job = deployPeerSyncRelay(input, { bundlePath }).finally(() => {
+      relayDeploy = null
+    })
+    relayDeploy = job
+    return job
+  })
+
+  ipcMain.handle(PEER_SYNC_CHANNELS.listRelayServers, async (event): Promise<PeerRelayServer[]> => {
+    assertPeerSyncDesktopWindow(event)
+    return listRelayDeployServers()
+  })
+
+  ipcMain.handle(PEER_SYNC_CHANNELS.probeRelayServer, async (event, input: unknown): Promise<PeerRelayServerProbeResult> => {
+    assertPeerSyncDesktopWindow(event)
+    return probePeerSyncRelayServer(input)
   })
 
   ipcMain.handle(PEER_SYNC_CHANNELS.clearRelay, async (event) => {

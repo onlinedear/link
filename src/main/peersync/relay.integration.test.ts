@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -18,6 +19,23 @@ import { PeerSyncService } from './service'
 const dirs: string[] = []
 const running: PeerSyncService[] = []
 const relays: OpaqueRelay[] = []
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      if (!address || typeof address === 'string') {
+        server.close()
+        reject(new Error('no port assigned'))
+        return
+      }
+      const port = address.port
+      server.close((error) => error ? reject(error) : resolve(port))
+    })
+  })
+}
 
 afterEach(async () => {
   await Promise.all(running.splice(0).map((service) => service.stop().catch(() => undefined)))
@@ -41,6 +59,11 @@ interface Booted {
 async function boot(options: {
   name: string
   relayUrl?: string
+  relayMode?: 'official' | 'local' | 'self-hosted'
+  officialRelayUrl?: string
+  localRelayPort?: number
+  localRelayBindHost?: string
+  localRelayAdvertiseHost?: string
   dir?: string
   identity?: PeerSyncIdentity
   port?: number
@@ -60,8 +83,13 @@ async function boot(options: {
     port: options.port ?? 0,
     allowLoopback: true,
     resolveHost: async (host) => (host === 'a.local' || host === 'b.local' ? ['127.0.0.1'] : ['8.8.8.8']),
-    relayEnabled: Boolean(options.relayUrl),
+    relayEnabled: Boolean(options.relayUrl || options.relayMode),
     relayUrl: options.relayUrl,
+    relayMode: options.relayMode,
+    officialRelayUrl: options.officialRelayUrl,
+    localRelayPort: options.localRelayPort,
+    localRelayBindHost: options.localRelayBindHost,
+    localRelayAdvertiseHost: options.localRelayAdvertiseHost,
     connectTimeoutMs: 400,
     flushDelayMs: options.flushDelayMs,
     allowTestFrames: options.allowTestFrames,
@@ -147,6 +175,92 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void
 }
 
 describe('PeerSync over the optional micro-relay', () => {
+  it('runs a local relay on this computer and lets another desktop use it', { timeout: 15000 }, async () => {
+    const alice = await boot({
+      name: 'a.local',
+      relayMode: 'local',
+      advertise: false,
+      localRelayPort: 0,
+      localRelayBindHost: '127.0.0.1',
+      localRelayAdvertiseHost: '127.0.0.1'
+    })
+    await waitFor(() => alice.service.getState().relay.status === 'registered')
+    const localUrl = alice.service.getState().relay.url!
+    expect(alice.service.getState().relay.mode).toBe('local')
+    expect(localUrl).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/peer-sync-relay\/v1$/)
+
+    const bob = await boot({ name: 'b.local', relayUrl: localUrl, advertise: false })
+    await waitFor(() => bob.service.getState().relay.status === 'registered')
+    await bob.service.pair(alice.service.rotateInvite().inviteToken!)
+    const alicePeer = bob.service.getState().peers[0]!
+    const bobPeer = alice.service.getState().peers[0]!
+    bob.service.accept(alicePeer.peerId)
+    alice.service.accept(bobPeer.peerId)
+    await waitFor(() => alice.service.getState().peers[0]?.remoteAccepted === true && bob.service.getState().peers[0]?.remoteAccepted === true)
+    const sent = bob.service.send(alicePeer.peerId, 'hello through local relay')
+    await waitFor(() => alice.service.getState().transcripts[bobPeer.peerId]?.some((message) => message.id === sent.id) === true)
+    expect(alice.service.getState().transcripts[bobPeer.peerId]?.[0]?.body).toBe('hello through local relay')
+
+    await alice.service.stop()
+    expect(alice.service.getState().relay.status).toBe('off')
+    expect(alice.service.getState().relay.url).toBeNull()
+  })
+
+  it('uses the official mode with the hosted relay URL', { timeout: 15000 }, async () => {
+    const relay = new OpaqueRelay({ host: '127.0.0.1', port: 0 })
+    relays.push(relay)
+    await relay.start()
+    const alice = await boot({
+      name: 'a.local',
+      relayMode: 'official',
+      officialRelayUrl: relay.url!,
+      advertise: false
+    })
+    await waitFor(() => alice.service.getState().relay.status === 'registered')
+    expect(alice.service.getState().relay.mode).toBe('official')
+    expect(alice.service.getState().relay.url).toBe(relay.url)
+  })
+
+  it('switches relay modes while running', { timeout: 15000 }, async () => {
+    const relay = new OpaqueRelay({ host: '127.0.0.1', port: 0 })
+    relays.push(relay)
+    await relay.start()
+    const alice = await boot({
+      name: 'a.local',
+      relayMode: 'official',
+      officialRelayUrl: relay.url!,
+      localRelayPort: 0,
+      localRelayBindHost: '127.0.0.1',
+      localRelayAdvertiseHost: '127.0.0.1',
+      advertise: false
+    })
+    await waitFor(() => alice.service.getState().relay.status === 'registered')
+    alice.service.setRelay({ enabled: true, mode: 'local', url: null, localPort: 38472 })
+    await waitFor(() => {
+      const view = alice.service.getState().relay
+      return view.mode === 'local' && view.status === 'registered' && view.url?.startsWith('ws://127.0.0.1:') === true
+    })
+    await waitFor(() => relay.mailboxCount() === 0)
+  })
+
+  it('uses the configured local relay port', { timeout: 15000 }, async () => {
+    const port = await freePort()
+    const alice = await boot({
+      name: 'a.local',
+      localRelayBindHost: '127.0.0.1',
+      localRelayAdvertiseHost: '127.0.0.1',
+      advertise: false
+    })
+    alice.service.setRelay({ enabled: true, mode: 'local', url: null, localPort: port })
+    await waitFor(() => {
+      const view = alice.service.getState().relay
+      return view.mode === 'local'
+        && view.status === 'registered'
+        && view.url === `ws://127.0.0.1:${port}/peer-sync-relay/v1`
+    })
+    expect(alice.service.getState().relay.localPort).toBe(port)
+  })
+
   it('pairs, DMs, and runs a group room through the relay', { timeout: 15000 }, async () => {
     const relay = new OpaqueRelay({ host: '127.0.0.1', port: 0 })
     relays.push(relay)

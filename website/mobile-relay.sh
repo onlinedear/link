@@ -23,7 +23,7 @@ RELAY_URL="https://link.cn.com"
 APP="/Applications/Link.app"
 
 tunnel_pids() {
-  pgrep -f "ssh -N .*-R 127.0.0.1:${REMOTE_PORT}:127.0.0.1:${LOCAL_PORT} ${HOST_ALIAS}" || true
+  pgrep -f "ssh -N .*-R 127.0.0.1:${REMOTE_PORT}:127.0.0.1:${LOCAL_PORT} (-- )?${HOST_ALIAS}" || true
 }
 
 case "${1:-status}" in
@@ -44,7 +44,7 @@ case "${1:-status}" in
     ;;
   stop)
     pkill -f "while true; do ssh -N .*-R 127.0.0.1:${REMOTE_PORT}" || true
-    pkill -f "ssh -N .*-R 127.0.0.1:${REMOTE_PORT}:127.0.0.1:${LOCAL_PORT}" || true
+    pkill -f "ssh -N .*-R 127.0.0.1:${REMOTE_PORT}:127.0.0.1:${LOCAL_PORT} ${HOST_ALIAS}" || true
     echo "tunnel stopped"
     ;;
   status)

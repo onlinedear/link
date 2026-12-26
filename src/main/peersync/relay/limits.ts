@@ -8,13 +8,14 @@
  * CLI can run under Node's strip-only TypeScript mode.
  */
 import { HANDSHAKE_TIMEOUT_MS, PEER_SYNC_MAX_PAYLOAD } from '../limits'
+import { PEER_SYNC_RELAY_DEFAULT_PORT } from '../../../shared/peerSync'
 
 /** Routing header: 1 type byte + 43-byte peerId. */
 export const RELAY_HEADER_BYTES = 44
 /** Set on the WebSocket server at construction, before any frame is buffered. */
 export const RELAY_MAX_PAYLOAD = PEER_SYNC_MAX_PAYLOAD + RELAY_HEADER_BYTES
 export const RELAY_PATH = '/peer-sync-relay/v1'
-export const RELAY_DEFAULT_PORT = 38472
+export const RELAY_DEFAULT_PORT = PEER_SYNC_RELAY_DEFAULT_PORT
 export const RELAY_HANDSHAKE_TIMEOUT_MS = HANDSHAKE_TIMEOUT_MS
 export const RELAY_IDLE_TIMEOUT_MS = 120_000
 export const RELAY_KEEPALIVE_MS = 30_000
