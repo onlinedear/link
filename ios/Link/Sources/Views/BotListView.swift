@@ -7,6 +7,7 @@ struct BotListView: View {
     @Binding var showSettings: Bool
     let onPickPlatform: (PlatformId) -> Void
     let onSelectBot: (String) -> Void
+    var onSelectRoom: ((String) -> Void)? = nil
 
     @State private var selectedPlatform: PlatformId? = nil
     @State private var glowBreath = false
@@ -99,7 +100,7 @@ struct BotListView: View {
         let dotColor: Color = {
             switch store.connectionState {
             case .connected: return ArkTheme.emerald
-            case .connecting: return ArkTheme.amber
+            case .connecting, .syncing: return ArkTheme.amber
             case .offline, .unpaired: return store.hasStandaloneBots ? ArkTheme.emerald : .gray
             }
         }()
@@ -107,6 +108,7 @@ struct BotListView: View {
         let label: String = {
             switch store.connectionState {
             case .connected(let host, _): return host
+            case .syncing(let host, _): return String.localizedStringWithFormat(String(localized: "%@ · Syncing"), host)
             case .connecting: return String(localized: "Connecting")
             case .offline(let host): return store.hasStandaloneBots ? String(localized: "Standalone") : String.localizedStringWithFormat(String(localized: "%@ · Offline"), host)
             case .unpaired: return store.hasStandaloneBots ? String(localized: "Standalone") : String(localized: "Not Paired")
@@ -124,7 +126,7 @@ struct BotListView: View {
                 LivingPulseDot(
                     color: dotColor,
                     size: 6,
-                    animated: store.connectionState.isBridgeConnected
+                    animated: store.connectionState.isDesktopReachable
                 )
                 Text(label)
                     .font(ArkFont.medium(11))
@@ -246,6 +248,13 @@ struct BotListView: View {
     private var workspaceFeed: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
+                LiveRunsSection(
+                    store: store,
+                    onOpenBot: onSelectBot,
+                    onOpenRoom: { roomId in onSelectRoom?(roomId) }
+                )
+                .padding(.top, 2)
+
                 platformFilterStrip
                     .padding(.top, 2)
 

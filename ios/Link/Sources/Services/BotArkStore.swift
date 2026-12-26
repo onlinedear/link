@@ -1,16 +1,110 @@
 import Foundation
 import Observation
+import SwiftUI
 import UserNotifications
 
 public enum BridgeConnectionState: Equatable {
     case unpaired
     case connecting
+    /// HTTP snapshot succeeded, but the live WebSocket handshake is still pending or reconnecting.
+    case syncing(hostName: String, activeHost: String)
     case connected(hostName: String, activeHost: String)
     case offline(hostName: String)
 
+    /// True only when the live WebSocket handshake has completed.
     public var isBridgeConnected: Bool {
         if case .connected = self { return true }
         return false
+    }
+
+    /// True when the desktop HTTP API is reachable (live WS open or HTTP-only syncing).
+    public var isDesktopReachable: Bool {
+        switch self {
+        case .connected, .syncing: return true
+        case .unpaired, .connecting, .offline: return false
+        }
+    }
+}
+
+/// Exponential reconnect backoff (3s → 6s → 12s → 24s → 30s cap) with ±20% jitter.
+/// `attempt` is never reset by HTTP snapshot success; it resets only once the live
+/// WebSocket has stayed open for `stabilityThreshold` (30s).
+internal struct ReconnectBackoffPolicy: Sendable {
+    static let defaultBaseDelay: TimeInterval = 3
+    static let defaultMaxDelay: TimeInterval = 30
+    static let defaultStabilityThreshold: TimeInterval = 30
+    static let jitterFraction: TimeInterval = 0.2
+
+    let baseDelay: TimeInterval
+    let maxDelay: TimeInterval
+    let stabilityThreshold: TimeInterval
+    let randomUnit: @Sendable () -> Double
+    let now: @Sendable () -> Date
+
+    private(set) var attempt: Int = 0
+    private(set) var connectedAt: Date?
+    private(set) var receivedFirstFrame = false
+
+    init(
+        baseDelay: TimeInterval = ReconnectBackoffPolicy.defaultBaseDelay,
+        maxDelay: TimeInterval = ReconnectBackoffPolicy.defaultMaxDelay,
+        stabilityThreshold: TimeInterval = ReconnectBackoffPolicy.defaultStabilityThreshold,
+        randomUnit: @escaping @Sendable () -> Double = { Double.random(in: 0...1) },
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.baseDelay = baseDelay
+        self.maxDelay = maxDelay
+        self.stabilityThreshold = stabilityThreshold
+        self.randomUnit = randomUnit
+        self.now = now
+    }
+
+    func baseStep(forAttempt step: Int) -> TimeInterval {
+        let exponent = min(max(0, step - 1), 16)
+        return min(maxDelay, baseDelay * pow(2, Double(exponent)))
+    }
+
+    func jitterBounds(forAttempt step: Int) -> (lower: TimeInterval, upper: TimeInterval) {
+        let base = baseStep(forAttempt: step)
+        return (base * (1 - Self.jitterFraction), base * (1 + Self.jitterFraction))
+    }
+
+    mutating func nextDelay() -> TimeInterval {
+        attempt += 1
+        let bounds = jitterBounds(forAttempt: attempt)
+        let unit = min(1, max(0, randomUnit()))
+        return bounds.lower + (bounds.upper - bounds.lower) * unit
+    }
+
+    mutating func markHandshakeOpened(at openedAt: Date? = nil) {
+        if connectedAt == nil { connectedAt = openedAt ?? now() }
+        receivedFirstFrame = false
+    }
+
+    mutating func markInboundFrame(at frameAt: Date? = nil) {
+        receivedFirstFrame = true
+        resetIfStable(at: frameAt ?? now())
+    }
+
+    @discardableResult
+    mutating func resetIfStable(at checkAt: Date? = nil) -> Bool {
+        let current = checkAt ?? now()
+        guard let connectedAt, current.timeIntervalSince(connectedAt) >= stabilityThreshold else {
+            return false
+        }
+        attempt = 0
+        return true
+    }
+
+    mutating func markDisconnected() {
+        connectedAt = nil
+        receivedFirstFrame = false
+    }
+
+    mutating func reset() {
+        attempt = 0
+        connectedAt = nil
+        receivedFirstFrame = false
     }
 }
 
@@ -29,6 +123,83 @@ public enum DecisionCardFeedback: Equatable, Sendable {
     case failed(String)
 }
 
+public enum LiveRunStopResult: Equatable, Sendable {
+    case stopped
+    case alreadyFinished
+    case failed(String)
+}
+
+internal protocol DesktopBridgeServing: Sendable {
+    func pair(
+        payload: PairingPayload
+    ) async throws -> (PairedDesktopInfo, WorkspaceSnapshot, [DirectHermesCredential])
+    func probeBestHost(hosts: [String], port: Int) async -> String?
+    func fetchSnapshotState(
+        desktop: PairedDesktopInfo
+    ) async throws -> DesktopSnapshotState
+    func sendMessage(
+        desktop: PairedDesktopInfo,
+        botId: String,
+        text: String,
+        clientMessageId: String,
+        attachments: [MobileOutboundAttachment]
+    ) async throws -> String?
+    func stopGeneration(desktop: PairedDesktopInfo, botId: String) async
+    func startNewSession(desktop: PairedDesktopInfo, botId: String) async
+    func sendRoomMessage(
+        desktop: PairedDesktopInfo,
+        roomId: String,
+        text: String,
+        clientMessageId: String
+    ) async throws -> String?
+    func stopRoom(desktop: PairedDesktopInfo, roomId: String) async
+    func sendConclusionToParent(
+        desktop: PairedDesktopInfo,
+        roomId: String,
+        messageId: String
+    ) async throws -> SendConclusionApiResponse
+    func createRoom(
+        desktop: PairedDesktopInfo,
+        request requestBody: CreateRoomRequest
+    ) async throws -> CreateRoomApiResponse
+    func decideApproval(
+        desktop: PairedDesktopInfo,
+        accountId: String,
+        platformId: PlatformId,
+        approvalId: String,
+        decision: String
+    ) async throws
+    func decideDecision(
+        desktop: PairedDesktopInfo,
+        decisionId: String,
+        optionId: String,
+        clientRequestId: String,
+        secretValue: String?,
+        secretScope: String?
+    ) async throws -> DecideDecisionApiResponse
+    func stopLiveRun(desktop: PairedDesktopInfo, runId: String) async throws -> StopLiveRunApiResponse
+    func fetchPromptTemplates(desktop: PairedDesktopInfo) async throws -> [SyncedPromptTemplate]
+    func exportBot(
+        desktop: PairedDesktopInfo,
+        botId: String,
+        format: TranscriptExportFormat
+    ) async throws -> TranscriptExportResult
+    func exportRoom(
+        desktop: PairedDesktopInfo,
+        roomId: String,
+        format: TranscriptExportFormat
+    ) async throws -> TranscriptExportResult
+    func connectWebSocket(
+        desktop: PairedDesktopInfo,
+        onOpen: (@Sendable () -> Void)?,
+        onEvent: @escaping @Sendable (MobileWsEnvelope) -> Void,
+        onDisconnect: @escaping @Sendable (WebSocketDisconnectDiagnostic) -> Void
+    ) async
+    func disconnectWebSocket() async
+}
+
+extension DesktopBridgeClient: DesktopBridgeServing {}
+
 @Observable
 @MainActor
 public final class BotArkStore {
@@ -45,17 +216,28 @@ public final class BotArkStore {
     public var typingByBotId: [String: Bool] = [:]
     public var desktopCapabilities: Set<String> = []
     public var lastError: String?
+    /// Surface-safe diagnostic for the latest live WebSocket drop (close code + domain/code, no tokens or IPs).
+    public internal(set) var lastDisconnectDiagnostic: String?
     public var pairingBusy = false
     public var decidingDecisionIds: Set<String> = []
     public var decidingOptionByDecisionId: [String: String] = [:]
     public var decisionFeedback: [String: DecisionCardFeedback] = [:]
+    /// Run IDs with an in-flight stop request (double-tap guard for Live Runs).
+    public var stoppingLiveRunIds: Set<String> = []
+    /// Desktop prompt templates cached in memory and refreshed on pair / reconnect.
+    public private(set) var promptTemplates: [SyncedPromptTemplate] = []
     internal private(set) var postedNotifications: [(id: String, title: String, body: String)] = []
 
-    private let bridge = DesktopBridgeClient()
+    private let bridge: any DesktopBridgeServing
     private let directHermes = DirectHermesClient()
     private let directOpenClaw = DirectOpenClawClient()
+    private var backoff: ReconnectBackoffPolicy
     private var reconnectTask: Task<Void, Never>?
-    private var reconnectAttempt: Int = 0
+    private var reconnectInFlight = false
+    private var liveSocketTask: Task<Void, Never>?
+    private var liveSocketHandshakeInFlight = false
+    private var stabilityTask: Task<Void, Never>?
+    private var liveSocketGeneration: UInt64 = 0
     private var activeDirectTasks: [String: Task<Void, Never>] = [:]
     /// Desktop bots the phone messaged directly while the desktop was away. Their
     /// direct messages are kept across snapshots until the desktop has them too.
@@ -65,6 +247,11 @@ public final class BotArkStore {
     private var decisionRequestTracker = DecisionRequestTracker()
     private var decisionFeedbackTasks: [String: Task<Void, Never>] = [:]
     private var notifiedPendingDecisionIds: Set<String> = []
+    internal private(set) var snapshotRevisionTracker = SnapshotRevisionTracker()
+    private var snapshotResyncInFlight = false
+    /// Set when a mismatch fallback re-opened the live socket because the desktop's HTTP
+    /// snapshot carried no revision; suppresses repeat HTTP/socket churn until a WS snapshot arrives.
+    private var awaitingVersionedSocketSnapshot = false
 
     private static var cacheUrl: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -73,7 +260,17 @@ public final class BotArkStore {
         return dir.appendingPathComponent("workspace-cache.json")
     }
 
-    public init() {
+    public convenience init() {
+        self.init(bridge: DesktopBridgeClient(), autoConnect: true)
+    }
+
+    internal init(
+        bridge: any DesktopBridgeServing,
+        autoConnect: Bool,
+        backoff: ReconnectBackoffPolicy = ReconnectBackoffPolicy()
+    ) {
+        self.bridge = bridge
+        self.backoff = backoff
         self.pairedDesktop = KeychainStore.loadPairedDesktop()
         // Last known desktop features, so bar buttons do not wait for the first reconnect.
         self.desktopCapabilities = Set(pairedDesktop?.serverCapabilities ?? [])
@@ -83,8 +280,17 @@ public final class BotArkStore {
         mergeDuplicateStandaloneHermes()
         if let desktop = pairedDesktop {
             connectionState = .offline(hostName: desktop.hostName)
-            Task { await reconnectDesktop() }
+            if autoConnect {
+                Task { await reconnectDesktop() }
+            }
         }
+    }
+
+    internal var reconnectAttempt: Int { backoff.attempt }
+    internal var hasPendingReconnect: Bool { reconnectTask != nil }
+
+    internal func nextScheduledReconnectDelay() -> TimeInterval {
+        backoff.nextDelay()
     }
 
     // MARK: - Derived Helpers
@@ -105,12 +311,17 @@ public final class BotArkStore {
 
     /// True only when the paired desktop negotiated `decisions-v1`; older desktops use legacy approvals.
     public var supportsDecisionInbox: Bool {
-        connectionState.isBridgeConnected && desktopCapabilities.contains(DesktopBridgeClient.decisionsCapability)
+        connectionState.isDesktopReachable && desktopCapabilities.contains(DesktopBridgeClient.decisionsCapability)
     }
 
     /// True only when the paired desktop echoed `secret-input-v1`.
     public var supportsSecretInput: Bool {
-        connectionState.isBridgeConnected && desktopCapabilities.contains(DesktopBridgeClient.secretInputCapability)
+        connectionState.isDesktopReachable && desktopCapabilities.contains(DesktopBridgeClient.secretInputCapability)
+    }
+
+    /// Live runs mirrored from the desktop (`live-runs-v1`), ordered like the desktop Live Runs panel.
+    public var activeLiveRuns: [SyncedLiveRun] {
+        SyncedLiveRun.sortForDisplay(snapshot.activeRuns ?? [])
     }
 
     public var pendingDecisions: [SyncedDecision] {
@@ -145,11 +356,22 @@ public final class BotArkStore {
         if let botId = decision.botId, let bot = snapshot.bots.first(where: { $0.id == botId }) {
             return bot.name
         }
-        if let bot = snapshot.bots.first(where: { $0.activeAccountId == decision.accountId }) {
-            return bot.name
+        if !decision.accountId.isEmpty {
+            if let bot = snapshot.bots.first(where: { $0.activeAccountId == decision.accountId }) {
+                return bot.name
+            }
+            if let acc = snapshot.accounts[decision.accountId], !acc.displayName.isEmpty {
+                return acc.displayName
+            }
         }
-        if let acc = snapshot.accounts[decision.accountId], !acc.displayName.isEmpty {
-            return acc.displayName
+        if let sourceName = decision.sourceName?.trimmingCharacters(in: .whitespacesAndNewlines), !sourceName.isEmpty {
+            return sourceName
+        }
+        if let appName = decision.miniApp?.name, !appName.isEmpty {
+            return appName
+        }
+        if decision.source == "internal" {
+            return decision.sourceBadge
         }
         return decision.platform?.displayName ?? decision.sourceBadge
     }
@@ -158,7 +380,7 @@ public final class BotArkStore {
         if bot.isStandaloneWeb { return .online }
         if directOpenClawActive(for: bot) != nil { return .online }
         if let acc = snapshot.accounts[bot.activeAccountId] {
-            if !connectionState.isBridgeConnected && bot.platformId == .hermes && directCredential(for: bot) != nil {
+            if !connectionState.isDesktopReachable && bot.platformId == .hermes && directCredential(for: bot) != nil {
                 return .online
             }
             return acc.status
@@ -192,8 +414,26 @@ public final class BotArkStore {
     public func canSend(to bot: SyncedBot) -> Bool {
         if bot.isStandaloneWeb { return true }
         if directOpenClawActive(for: bot) != nil { return true }
-        if connectionState.isBridgeConnected { return true }
+        if connectionState.isDesktopReachable { return true }
         return directCredential(for: bot) != nil
+    }
+
+    /// Photo/video attachments are sent over HTTP, so they stay available while `.syncing`.
+    public var canAttachPhotos: Bool {
+        connectionState.isDesktopReachable
+    }
+
+    /// On foreground, cancel any pending WS reconnect backoff (including while `.syncing`)
+    /// and reconnect immediately, coalescing if HTTP reconnect or WS handshake is already in flight.
+    internal func handleScenePhase(_ phase: ScenePhase) {
+        guard phase == .active,
+              pairedDesktop != nil,
+              !connectionState.isBridgeConnected,
+              !reconnectInFlight,
+              !liveSocketHandshakeInFlight else { return }
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        Task { await reconnectDesktop() }
     }
 
     public func transportSummary(for bot: SyncedBot) -> String {
@@ -204,8 +444,13 @@ public final class BotArkStore {
             let host = URL(string: cred.gatewayUrl)?.host ?? cred.gatewayUrl
             return String.localizedStringWithFormat(String(localized: "Direct to OpenClaw gateway %@"), host)
         }
-        if case .connected(let hostName, _) = connectionState {
+        switch connectionState {
+        case .connected(let hostName, _):
             return String.localizedStringWithFormat(String(localized: "Connected through %@"), hostName)
+        case .syncing(let hostName, _):
+            return String.localizedStringWithFormat(String(localized: "Syncing with %@ · Live updates reconnecting"), hostName)
+        default:
+            break
         }
         if directCredential(for: bot) != nil {
             return String(localized: "Standalone Hermes")
@@ -231,6 +476,10 @@ public final class BotArkStore {
 
         do {
             let (info, initialSnapshot, directCreds) = try await bridge.pair(payload: payload)
+            backoff.reset()
+            snapshotRevisionTracker.reset()
+            awaitingVersionedSocketSnapshot = false
+            lastDisconnectDiagnostic = nil
             self.pairedDesktop = info
             self.desktopCapabilities = Set(info.serverCapabilities ?? [])
             KeychainStore.savePairedDesktop(info)
@@ -238,9 +487,13 @@ public final class BotArkStore {
                 mergeDirectHermesCredentials(directCreds)
             }
             applySnapshot(initialSnapshot)
-            connectionState = .connected(hostName: info.hostName, activeHost: info.activeHost)
+            connectionState = .syncing(hostName: info.hostName, activeHost: info.activeHost)
             openLiveSocket(for: info)
-            Task { await provisionDesktopOpenClaw(); await requestDesktopHistoryRefresh() }
+            Task {
+                await provisionDesktopOpenClaw()
+                await requestDesktopHistoryRefresh()
+                await refreshPromptTemplates()
+            }
             if ProcessInfo.processInfo.environment["BOTARK_TEST_PAIR_URI"] == nil {
                 requestNotificationPermission()
             }
@@ -250,11 +503,17 @@ public final class BotArkStore {
     }
 
     public func reconnectDesktop() async {
+        reconnectTask?.cancel()
+        reconnectTask = nil
         guard var desktop = pairedDesktop else {
             connectionState = .unpaired
             return
         }
-        connectionState = .connecting
+        reconnectInFlight = true
+        defer { reconnectInFlight = false }
+        if !connectionState.isDesktopReachable {
+            connectionState = .connecting
+        }
         lastError = nil
 
         var hostsToTry = [desktop.activeHost]
@@ -263,20 +522,32 @@ public final class BotArkStore {
         }
 
         if let best = await bridge.probeBestHost(hosts: hostsToTry, port: desktop.port) {
+            guard pairedDesktop?.deviceId == desktop.deviceId else { return }
             desktop.activeHost = best
             self.pairedDesktop = desktop
             KeychainStore.savePairedDesktop(desktop)
             do {
-                let (fresh, capabilities) = try await bridge.fetchSnapshotState(desktop: desktop)
-                desktop.serverCapabilities = capabilities
+                let state = try await bridge.fetchSnapshotState(desktop: desktop)
+                guard pairedDesktop?.deviceId == desktop.deviceId else { return }
+                desktop.serverCapabilities = state.capabilities
                 self.pairedDesktop = desktop
                 KeychainStore.savePairedDesktop(desktop)
-                desktopCapabilities = Set(capabilities)
-                applySnapshot(fresh)
-                reconnectAttempt = 0
-                connectionState = .connected(hostName: desktop.hostName, activeHost: best)
+                desktopCapabilities = Set(state.capabilities)
+                applySnapshot(state.snapshot)
+                snapshotRevisionTracker.recordFullSnapshot(
+                    revision: state.snapshotRevision,
+                    epoch: state.snapshotEpoch
+                )
+                awaitingVersionedSocketSnapshot = false
+                // HTTP proves reachability only; `.connected` waits for the WS handshake
+                // and `backoff.attempt` resets only after a stable WS session.
+                connectionState = .syncing(hostName: desktop.hostName, activeHost: best)
                 openLiveSocket(for: desktop)
-                Task { await provisionDesktopOpenClaw(); await requestDesktopHistoryRefresh() }
+                Task {
+                    await provisionDesktopOpenClaw()
+                    await requestDesktopHistoryRefresh()
+                    await refreshPromptTemplates()
+                }
                 return
             } catch DesktopBridgeError.unauthorized {
                 lastError = DesktopBridgeError.unauthorized.localizedDescription
@@ -287,15 +558,29 @@ public final class BotArkStore {
             }
         }
         connectionState = .offline(hostName: desktop.hostName)
+        scheduleReconnect()
     }
 
     public func unpairDesktop() {
         reconnectTask?.cancel()
         reconnectTask = nil
+        reconnectInFlight = false
+        liveSocketTask?.cancel()
+        liveSocketTask = nil
+        liveSocketHandshakeInFlight = false
+        stabilityTask?.cancel()
+        stabilityTask = nil
+        liveSocketGeneration &+= 1
+        backoff.reset()
+        snapshotRevisionTracker.reset()
+        awaitingVersionedSocketSnapshot = false
+        lastDisconnectDiagnostic = nil
         Task { await bridge.disconnectWebSocket() }
         KeychainStore.clearPairedDesktop()
         pairedDesktop = nil
         desktopCapabilities = []
+        promptTemplates = []
+        stoppingLiveRunIds = []
         decidingDecisionIds = []
         decidingOptionByDecisionId = [:]
         decisionFeedback = [:]
@@ -329,6 +614,8 @@ public final class BotArkStore {
             mergeDirectHermesCredentials(creds)
         }
         applySnapshot(inner.snapshot)
+        snapshotRevisionTracker.reset()
+        awaitingVersionedSocketSnapshot = false
         lastError = nil
     }
 
@@ -712,7 +999,7 @@ public final class BotArkStore {
             sendDirectOpenClaw(cred: cred, bot: bot, text: trimmed, clientMsgId: clientMsgId)
             return
         }
-        if let desktop = pairedDesktop, connectionState.isBridgeConnected {
+        if let desktop = pairedDesktop, connectionState.isDesktopReachable {
             userMsg.isLocalRelayMessage = true
             appendOrUpdateMessage(botId: bot.id, message: userMsg)
             do {
@@ -825,13 +1112,13 @@ public final class BotArkStore {
         }
         activeDirectTasks[bot.id]?.cancel()
         activeDirectTasks.removeValue(forKey: bot.id)
-        if let desktop = pairedDesktop, connectionState.isBridgeConnected {
+        if let desktop = pairedDesktop, connectionState.isDesktopReachable {
             Task { await bridge.stopGeneration(desktop: desktop, botId: bot.id) }
         }
     }
 
     public func startNewSession(for bot: SyncedBot) {
-        if let desktop = pairedDesktop, connectionState.isBridgeConnected {
+        if let desktop = pairedDesktop, connectionState.isDesktopReachable {
             Task { await bridge.startNewSession(desktop: desktop, botId: bot.id) }
         } else if let idx = snapshot.bots.firstIndex(where: { $0.id == bot.id }) {
             snapshot.bots[idx].activeSessionId = nil
@@ -841,11 +1128,12 @@ public final class BotArkStore {
     }
 
     public var canSendToRooms: Bool {
-        connectionState.isBridgeConnected
+        connectionState.isDesktopReachable
     }
 
     public var canCreateRooms: Bool {
-        connectionState.isBridgeConnected && desktopSupportsRoomCreation
+        connectionState.isDesktopReachable &&
+        desktopCapabilities.contains(DesktopBridgeClient.roomCreateCapability)
     }
 
     /// The paired desktop can create rooms (whether or not it is reachable right now).
@@ -957,7 +1245,7 @@ public final class BotArkStore {
     public func sendRoomMessage(roomId: String, text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard let desktop = pairedDesktop, connectionState.isBridgeConnected else {
+        guard let desktop = pairedDesktop, connectionState.isDesktopReachable else {
             lastError = String(localized: "Connect to the desktop app to message collaboration rooms.")
             return
         }
@@ -990,8 +1278,82 @@ public final class BotArkStore {
     }
 
     public func stopRoom(roomId: String) {
-        guard let desktop = pairedDesktop, connectionState.isBridgeConnected else { return }
+        guard let desktop = pairedDesktop, connectionState.isDesktopReachable else { return }
         Task { await bridge.stopRoom(desktop: desktop, roomId: roomId) }
+    }
+
+    /// Posts an assistant message from a branched room back into its parent room on the desktop.
+    public func sendConclusionToParent(roomId: String, messageId: String) async throws {
+        guard let desktop = pairedDesktop, connectionState.isDesktopReachable else {
+            throw DesktopBridgeError.serverError(
+                String(localized: "Connect to the desktop app to send conclusions to the parent room.")
+            )
+        }
+        _ = try await bridge.sendConclusionToParent(desktop: desktop, roomId: roomId, messageId: messageId)
+    }
+
+    // MARK: - Live Runs, Prompt Templates & Transcript Export (P1)
+
+    /// Stops a live bot turn or room round on the desktop. Returns `nil` when a stop for the
+    /// same run is already in flight (double-tap guard). Removes the run locally on success
+    /// or `run_not_found`; the next snapshot/patch stays authoritative.
+    @discardableResult
+    public func stopLiveRun(_ run: SyncedLiveRun) async -> LiveRunStopResult? {
+        guard !stoppingLiveRunIds.contains(run.runId) else { return nil }
+        guard let desktop = pairedDesktop, connectionState.isDesktopReachable else {
+            let message = String(localized: "Connect to the desktop app to stop runs.")
+            lastError = message
+            return .failed(message)
+        }
+        stoppingLiveRunIds.insert(run.runId)
+        defer { stoppingLiveRunIds.remove(run.runId) }
+        do {
+            let response = try await bridge.stopLiveRun(desktop: desktop, runId: run.runId)
+            removeActiveRun(runId: run.runId)
+            return (response.isRunNotFound || response.stopped == false) ? .alreadyFinished : .stopped
+        } catch {
+            let message = error.localizedDescription
+            lastError = message
+            return .failed(message)
+        }
+    }
+
+    private func removeActiveRun(runId: String) {
+        guard var runs = snapshot.activeRuns else { return }
+        runs.removeAll { $0.runId == runId }
+        snapshot.activeRuns = runs
+        saveCacheToDisk()
+    }
+
+    /// Refreshes the cached desktop prompt templates. Failures keep the previous cache and
+    /// never clobber `lastError` (older desktops may not expose `/prompt-templates`).
+    public func refreshPromptTemplates() async {
+        guard let desktop = pairedDesktop, connectionState.isDesktopReachable else { return }
+        do {
+            let templates = try await bridge.fetchPromptTemplates(desktop: desktop)
+            guard pairedDesktop?.deviceId == desktop.deviceId else { return }
+            promptTemplates = templates
+        } catch {
+            // Keep cached templates; `/` popup simply stays empty when none were fetched.
+        }
+    }
+
+    public func exportBotTranscript(botId: String, format: TranscriptExportFormat) async throws -> TranscriptExportResult {
+        guard let desktop = pairedDesktop, connectionState.isDesktopReachable else {
+            throw DesktopBridgeError.serverError(
+                String(localized: "Connect to the desktop app to export transcripts.")
+            )
+        }
+        return try await bridge.exportBot(desktop: desktop, botId: botId, format: format)
+    }
+
+    public func exportRoomTranscript(roomId: String, format: TranscriptExportFormat) async throws -> TranscriptExportResult {
+        guard let desktop = pairedDesktop, connectionState.isDesktopReachable else {
+            throw DesktopBridgeError.serverError(
+                String(localized: "Connect to the desktop app to export transcripts.")
+            )
+        }
+        return try await bridge.exportRoom(desktop: desktop, roomId: roomId, format: format)
     }
 
     private func upsertRoomMessage(roomId: String, message: SyncedRoomMessage) {
@@ -1046,7 +1408,7 @@ public final class BotArkStore {
             }
             return
         }
-        if let desktop = pairedDesktop, connectionState.isBridgeConnected {
+        if let desktop = pairedDesktop, connectionState.isDesktopReachable {
             do {
                 try await bridge.decideApproval(
                     desktop: desktop,
@@ -1072,7 +1434,7 @@ public final class BotArkStore {
     ) async {
         // Double-tap guard: ignore taps while a decision for this card is already in flight.
         guard !decidingDecisionIds.contains(decision.id) else { return }
-        guard let desktop = pairedDesktop, connectionState.isBridgeConnected else {
+        guard let desktop = pairedDesktop, connectionState.isDesktopReachable else {
             decisionFeedback[decision.id] = .failed(String(localized: "Connect to the desktop app to respond to decisions."))
             return
         }
@@ -1144,18 +1506,45 @@ public final class BotArkStore {
 
     private func openLiveSocket(for desktop: PairedDesktopInfo) {
         reconnectTask?.cancel()
-        Task {
-            await bridge.connectWebSocket(
+        reconnectTask = nil
+        liveSocketTask?.cancel()
+        stabilityTask?.cancel()
+        stabilityTask = nil
+        liveSocketGeneration &+= 1
+        let generation = liveSocketGeneration
+        liveSocketHandshakeInFlight = true
+        backoff.markDisconnected()
+        liveSocketTask = Task { @MainActor [weak self] in
+            guard let self,
+                  !Task.isCancelled,
+                  self.liveSocketGeneration == generation,
+                  self.pairedDesktop?.deviceId == desktop.deviceId else { return }
+            await self.bridge.connectWebSocket(
                 desktop: desktop,
-                onEvent: { [weak self] env in
+                onOpen: { [weak self] in
                     Task { @MainActor in
-                        self?.handleWsEnvelope(env)
+                        self?.handleLiveSocketOpen(generation: generation, desktop: desktop)
                     }
                 },
-                onDisconnect: { [weak self] _ in
+                onEvent: { [weak self] env in
                     Task { @MainActor in
-                        guard let self, let current = self.pairedDesktop else { return }
-                        self.connectionState = .offline(hostName: current.hostName)
+                        guard let self, self.liveSocketGeneration == generation else { return }
+                        self.backoff.markInboundFrame()
+                        self.handleWsEnvelope(env)
+                    }
+                },
+                onDisconnect: { [weak self] diagnostic in
+                    Task { @MainActor in
+                        guard let self,
+                              self.liveSocketGeneration == generation,
+                              let current = self.pairedDesktop else { return }
+                        self.liveSocketHandshakeInFlight = false
+                        self.stabilityTask?.cancel()
+                        self.stabilityTask = nil
+                        self.backoff.markDisconnected()
+                        self.lastDisconnectDiagnostic = diagnostic.summary
+                        // Keep HTTP reachability honest while the live socket is down.
+                        self.connectionState = .syncing(hostName: current.hostName, activeHost: current.activeHost)
                         self.scheduleReconnect()
                     }
                 }
@@ -1163,14 +1552,32 @@ public final class BotArkStore {
         }
     }
 
+    private func handleLiveSocketOpen(generation: UInt64, desktop: PairedDesktopInfo) {
+        guard liveSocketGeneration == generation,
+              let current = pairedDesktop,
+              current.deviceId == desktop.deviceId else { return }
+        liveSocketHandshakeInFlight = false
+        backoff.markHandshakeOpened()
+        lastDisconnectDiagnostic = nil
+        connectionState = .connected(hostName: current.hostName, activeHost: current.activeHost)
+        stabilityTask?.cancel()
+        let threshold = backoff.stabilityThreshold
+        stabilityTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(threshold * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.liveSocketGeneration == generation else { return }
+            self.backoff.resetIfStable()
+            self.stabilityTask = nil
+        }
+    }
+
     private func scheduleReconnect() {
         reconnectTask?.cancel()
-        reconnectAttempt = min(reconnectAttempt + 1, 4)
-        let delaySec = min(24, 3 * (1 << max(0, reconnectAttempt - 1)))
-        reconnectTask = Task {
-            try? await Task.sleep(nanoseconds: UInt64(delaySec) * 1_000_000_000)
-            guard !Task.isCancelled, pairedDesktop != nil else { return }
-            await reconnectDesktop()
+        let delay = backoff.nextDelay()
+        reconnectTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.pairedDesktop != nil else { return }
+            self.reconnectTask = nil
+            await self.reconnectDesktop()
         }
     }
 
@@ -1182,6 +1589,21 @@ public final class BotArkStore {
             }
             if let snap = env.snapshot {
                 applySnapshot(snap)
+                snapshotRevisionTracker.recordFullSnapshot(
+                    revision: env.snapshotRevision,
+                    epoch: env.snapshotEpoch
+                )
+                awaitingVersionedSocketSnapshot = false
+            }
+        case "snapshot_patch":
+            guard let patch = env.patch else { return }
+            switch snapshotRevisionTracker.apply(patch, to: snapshot) {
+            case .applied(let next):
+                applySnapshot(next)
+            case .ignoredDuplicate:
+                break
+            case .requiresFullSnapshot:
+                resyncFullSnapshotAfterPatchMismatch()
             }
         case "message_delta":
             if let botId = env.botId, let msgId = env.messageId {
@@ -1234,6 +1656,41 @@ public final class BotArkStore {
             }
         default:
             break
+        }
+    }
+
+    /// Epoch change or revision gap: drop back to an authoritative HTTP snapshot. Coalesced so a
+    /// burst of mismatched patches triggers at most one request. When the desktop includes
+    /// `snapshotRevision` in the HTTP payload, patch tracking resumes immediately; otherwise
+    /// (older desktop) we re-open the live socket once so a versioned WS snapshot re-arms
+    /// tracking instead of looping HTTP fetches on every later patch.
+    private func resyncFullSnapshotAfterPatchMismatch() {
+        snapshotRevisionTracker.reset()
+        guard !snapshotResyncInFlight, !awaitingVersionedSocketSnapshot, let desktop = pairedDesktop else { return }
+        snapshotResyncInFlight = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.snapshotResyncInFlight = false }
+            do {
+                let state = try await self.bridge.fetchSnapshotState(desktop: desktop)
+                guard self.pairedDesktop?.deviceId == desktop.deviceId else { return }
+                self.desktopCapabilities = Set(state.capabilities)
+                self.applySnapshot(state.snapshot)
+                if state.snapshotRevision != nil {
+                    self.snapshotRevisionTracker.recordFullSnapshot(
+                        revision: state.snapshotRevision,
+                        epoch: state.snapshotEpoch
+                    )
+                } else {
+                    self.awaitingVersionedSocketSnapshot = true
+                    self.openLiveSocket(for: desktop)
+                }
+            } catch DesktopBridgeError.unauthorized {
+                self.lastError = DesktopBridgeError.unauthorized.localizedDescription
+                self.connectionState = .offline(hostName: desktop.hostName)
+            } catch {
+                self.lastError = error.localizedDescription
+            }
         }
     }
 

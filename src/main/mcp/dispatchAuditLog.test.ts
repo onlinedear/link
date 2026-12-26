@@ -93,6 +93,19 @@ describe('redactDispatchSummary', () => {
       'split-chunk-host.trycloudflare.com'
     )
   })
+
+  it('redacts letters-only xAI tokens and 20-character AWS access key ids', () => {
+    const xaiLettersOnly = 'xai-abcdefghijklmnop'
+    const xaiMixed = 'xai_AbCdEf1234567890'
+    const awsKeyId = 'AKIAIOSFODNN7EXAMPLE'
+    const out = redactDispatchSummary(`call with ${xaiLettersOnly} or ${xaiMixed} using ${awsKeyId} in region us-east-1`)
+    expect(out).not.toContain(xaiLettersOnly)
+    expect(out).not.toContain(xaiMixed)
+    expect(out).not.toContain(awsKeyId)
+    expect(out).toBe('call with [REDACTED] or [REDACTED] using [REDACTED] in region us-east-1')
+    // Short or lowercase lookalikes in ordinary prose are left alone.
+    expect(redactDispatchSummary('AKIASHORT and akiaiosfodnn7example')).toBe('AKIASHORT and akiaiosfodnn7example')
+  })
 })
 
 describe('DispatchAuditLog', () => {
@@ -172,5 +185,26 @@ describe('DispatchAuditLog', () => {
 
     await writeFile(filePath, '{not valid json', 'utf8')
     expect(new DispatchAuditLog({ filePath }).list()).toEqual([])
+  })
+
+  it('strips control/bidi characters and redacts secrets in audit target before persisting', async () => {
+    const log = new DispatchAuditLog({ filePath, maxEntries: 5 })
+    const entry = log.record({
+      tokenId: 'tok_1',
+      tokenLabel: 'Caller',
+      clientAddress: '127.0.0.1',
+      tool: 'call_mini_app',
+      category: 'tools',
+      target: 'app\u0000\u202eBearer super-secret-target-token-123456',
+      decision: 'denied',
+      outcome: 'error',
+      errorCategory: 'invalid_request'
+    })
+    expect(entry.target).not.toContain('\u0000')
+    expect(entry.target).not.toContain('\u202e')
+    expect(entry.target).not.toContain('super-secret-target-token-123456')
+    const onDisk = await readFile(filePath, 'utf8')
+    expect(onDisk).not.toContain('super-secret-target-token-123456')
+    expect(onDisk).not.toContain('\\u202e')
   })
 })

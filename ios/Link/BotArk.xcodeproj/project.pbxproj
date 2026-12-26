@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0DB9B3C5B66B7B8C7493110C /* SyncProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 063FAFCB0FC48429332792E7 /* SyncProtocolTests.swift */; };
 		153E785EBFF6E837DB2282C3 /* StudioToolbar.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8BDB1BC0B15AEE09700267E /* StudioToolbar.swift */; };
+		7A292001B66B7B8C74931101 /* DesktopBridgeReconnectTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A292002B66B7B8C74931102 /* DesktopBridgeReconnectTests.swift */; };
 		19A641BF12E3005FD8CC3291 /* SyncCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3FA2D59707EA72BF86B1743 /* SyncCrypto.swift */; };
 		19AFB0F019206CBDFEB66065 /* AppSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F67089740A27B2F6C0FB869 /* AppSettingsView.swift */; };
 		1D69BD44B82398860621B7E1 /* AddStandaloneOpenClawSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA271B8F17CFCA5F9C6CC4AF /* AddStandaloneOpenClawSheet.swift */; };
@@ -39,6 +40,12 @@
 		F899D10530639F1FA1B3DD73 /* ApprovalsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D58FAF1BF12C3BADE6AF0C5 /* ApprovalsView.swift */; };
 		F8C40DA2C27CE2B9F0E55FE5 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46B91B7B4B2C0786F1752C45 /* QRScannerView.swift */; };
 		FFCAE55985C2266CD9349ECB /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = CE2ABA50D98CA660D81D1F16 /* Localizable.strings */; };
+		B1A700000000000000000101 /* PromptTemplateEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A700000000000000000102 /* PromptTemplateEngine.swift */; };
+		B1A700000000000000000103 /* ComposerTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A700000000000000000104 /* ComposerTextView.swift */; };
+		B1A700000000000000000105 /* LiveRunsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A700000000000000000106 /* LiveRunsSection.swift */; };
+		B1A700000000000000000107 /* PromptTemplateViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A700000000000000000108 /* PromptTemplateViews.swift */; };
+		B1A700000000000000000109 /* TranscriptExportSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A70000000000000000010A /* TranscriptExportSupport.swift */; };
+		B1A70000000000000000010B /* MobileP1Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A70000000000000000010C /* MobileP1Tests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -53,8 +60,11 @@
 
 /* Begin PBXFileReference section */
 		5A946DAD022645259F6F5305 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		B1A70000000000000000010D /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		5A946DAD022645259F6F5315 /* ko */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ko; path = ko.lproj/Localizable.strings; sourceTree = "<group>"; };
+		B1A70000000000000000010E /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/Localizable.strings; sourceTree = "<group>"; };
 		063FAFCB0FC48429332792E7 /* SyncProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncProtocolTests.swift; sourceTree = "<group>"; };
+		7A292002B66B7B8C74931102 /* DesktopBridgeReconnectTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopBridgeReconnectTests.swift; sourceTree = "<group>"; };
 		0D421E4D33505238D2C84C35 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
 		11B3C531B4746FC539D17EC1 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		164A36EA8BBC5C07274FF168 /* BotArkTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = BotArkTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -91,6 +101,12 @@
 		F6F6463B8194B75E651BD4DE /* BotArkApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotArkApp.swift; sourceTree = "<group>"; };
 		F8BDB1BC0B15AEE09700267E /* StudioToolbar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioToolbar.swift; sourceTree = "<group>"; };
 		FB88428CEA9024638129F094 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
+		B1A700000000000000000102 /* PromptTemplateEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromptTemplateEngine.swift; sourceTree = "<group>"; };
+		B1A700000000000000000104 /* ComposerTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerTextView.swift; sourceTree = "<group>"; };
+		B1A700000000000000000106 /* LiveRunsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveRunsSection.swift; sourceTree = "<group>"; };
+		B1A700000000000000000108 /* PromptTemplateViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromptTemplateViews.swift; sourceTree = "<group>"; };
+		B1A70000000000000000010A /* TranscriptExportSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptExportSupport.swift; sourceTree = "<group>"; };
+		B1A70000000000000000010C /* MobileP1Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileP1Tests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -138,7 +154,10 @@
 				6C926A7C489C17FB34A432FA /* BotListView.swift */,
 				0D421E4D33505238D2C84C35 /* ChatView.swift */,
 				50F5FF63DDAD21A98C43A206 /* HeaderToolbar.swift */,
+				B1A700000000000000000104 /* ComposerTextView.swift */,
+				B1A700000000000000000106 /* LiveRunsSection.swift */,
 				A1C9998F25E8CAF5F0B3DE9C /* PlatformBadgeView.swift */,
+				B1A700000000000000000108 /* PromptTemplateViews.swift */,
 				46B91B7B4B2C0786F1752C45 /* QRScannerView.swift */,
 				D8FCB8A427E45061E3BE88AD /* RoomsView.swift */,
 				DD2C91A7CE05653D5CFEF103 /* RootTabView.swift */,
@@ -146,6 +165,7 @@
 				F8BDB1BC0B15AEE09700267E /* StudioToolbar.swift */,
 				53CE6D2458F68E63E53D7FB4 /* SyncSettingsView.swift */,
 				8DC1DA5872D96AD3B8E07936 /* TasksBoardView.swift */,
+				B1A70000000000000000010A /* TranscriptExportSupport.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -187,6 +207,8 @@
 			isa = PBXGroup;
 			children = (
 				063FAFCB0FC48429332792E7 /* SyncProtocolTests.swift */,
+				7A292002B66B7B8C74931102 /* DesktopBridgeReconnectTests.swift */,
+				B1A70000000000000000010C /* MobileP1Tests.swift */,
 			);
 			path = BotArkTests;
 			sourceTree = "<group>";
@@ -194,6 +216,7 @@
 		FEF165AB4494412C3257214C /* Models */ = {
 			isa = PBXGroup;
 			children = (
+				B1A700000000000000000102 /* PromptTemplateEngine.swift */,
 				9BED8010708C71AD4DDBD184 /* SyncProtocol.swift */,
 			);
 			path = Models;
@@ -257,6 +280,7 @@
 				en,
 				"zh-Hans",
 				ko,
+				ja,
 			);
 			mainGroup = 3D22DBBEE742E79C76B7206A;
 			minimizedProjectReferenceProxies = 1;
@@ -302,12 +326,16 @@
 				7DEFDEAA5AECC8E3BD6651E3 /* BotArkStore.swift in Sources */,
 				C6E9D1C77DCF59509D0BF5DC /* BotListView.swift in Sources */,
 				AC99A0A9940C8F36BC566BF0 /* ChatView.swift in Sources */,
+				B1A700000000000000000103 /* ComposerTextView.swift in Sources */,
 				EEACECD7D25DF2FEDFD26B71 /* DesktopBridgeClient.swift in Sources */,
 				4C7ACF35171F48BB1F1DF925 /* DirectHermesClient.swift in Sources */,
 				B46FA415207B5E4FE354B01E /* DirectOpenClawClient.swift in Sources */,
 				5441384A08C1A54501929284 /* HeaderToolbar.swift in Sources */,
 				F1EB6DA6B413A0414D6E7B39 /* KeychainStore.swift in Sources */,
+				B1A700000000000000000105 /* LiveRunsSection.swift in Sources */,
 				D04F5894C92A08315C0D6FD7 /* PlatformBadgeView.swift in Sources */,
+				B1A700000000000000000101 /* PromptTemplateEngine.swift in Sources */,
+				B1A700000000000000000107 /* PromptTemplateViews.swift in Sources */,
 				F8C40DA2C27CE2B9F0E55FE5 /* QRScannerView.swift in Sources */,
 				C8B0AEB4CD08C9CD8E9F4C7E /* RoomsView.swift in Sources */,
 				75572630A7938AE162D6C923 /* RootTabView.swift in Sources */,
@@ -317,6 +345,7 @@
 				31836BB72159C6351E402046 /* SyncProtocol.swift in Sources */,
 				66503001C65F11F6E60CA420 /* SyncSettingsView.swift in Sources */,
 				CBE236B11569504DBBF680F8 /* TasksBoardView.swift in Sources */,
+				B1A700000000000000000109 /* TranscriptExportSupport.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -325,6 +354,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				0DB9B3C5B66B7B8C7493110C /* SyncProtocolTests.swift in Sources */,
+				7A292001B66B7B8C74931101 /* DesktopBridgeReconnectTests.swift in Sources */,
+				B1A70000000000000000010B /* MobileP1Tests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -345,6 +376,7 @@
 				5FECD6BBCF638BB72950129C /* en */,
 				1FCE2113BE82542EA2FFD964 /* zh-Hans */,
 				5A946DAD022645259F6F5305 /* ko */,
+				B1A70000000000000000010D /* ja */,
 			);
 			name = InfoPlist.strings;
 			sourceTree = "<group>";
@@ -355,6 +387,7 @@
 				FB88428CEA9024638129F094 /* en */,
 				3300CEC450798EDA9C3F69A7 /* zh-Hans */,
 				5A946DAD022645259F6F5315 /* ko */,
+				B1A70000000000000000010E /* ja */,
 			);
 			name = Localizable.strings;
 			sourceTree = "<group>";
@@ -413,7 +446,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 22;
+				CURRENT_PROJECT_VERSION = 24;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -432,7 +465,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.25.0;
+				MARKETING_VERSION = 0.27.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -480,7 +513,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 22;
+				CURRENT_PROJECT_VERSION = 24;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -493,7 +526,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.25.0;
+				MARKETING_VERSION = 0.27.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

@@ -44,8 +44,10 @@ import { registerPeerSyncIpc, stopPeerSync } from './peersync/ipc'
 import { registerTodayIpc } from './today/todayIpc'
 import { registerRooterIpc } from './rooter/rooterIpc'
 import { hasActiveRooterTurns } from './rooter/rooterClient'
+import { registerTranscriptExportIpc } from './transcriptExportIpc'
 import { clearNotificationBadge, registerNotificationsIpc } from './notifications/notificationsIpc'
 import { notifyOutboxRendererUnavailable, registerOutboxIpc } from './outbox/outboxIpc'
+import { registerPromptTemplatesIpc } from './promptTemplates/promptTemplatesIpc'
 import {
   notifySchedulesRendererUnavailable,
   registerSchedulesIpc,
@@ -365,6 +367,7 @@ app.whenReady().then(async () => {
   registerAcpIpc(() => mainWindow)
   registerTodayIpc(() => mainWindow)
   registerRooterIpc(() => mainWindow)
+  registerTranscriptExportIpc(() => mainWindow)
   registerMobileSyncIpc()
   registerPeerSyncIpc()
   void autoStartMobileSyncServer()
@@ -396,6 +399,7 @@ app.whenReady().then(async () => {
   registerNotificationsIpc(() => mainWindow)
   registerSchedulesIpc(() => mainWindow)
   registerOutboxIpc(() => mainWindow)
+  registerPromptTemplatesIpc(() => mainWindow)
   startSchedules()
   const startHidden = launchedHiddenAtLogin()
   const hiddenSince = startHidden ? Date.now() : 0

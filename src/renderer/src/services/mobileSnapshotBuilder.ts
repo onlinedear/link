@@ -2,24 +2,30 @@ import type { AttachmentMeta, PlatformId } from '@adapters/types'
 import type { HermesApprovalView, MuseMediaPartView } from '@shared/ipc'
 import { toMobileSyncedApproval } from '@/workspace/decisionsModel'
 import type { MuseApproval } from '@shared/museApprovals'
-import type {
-  MobilePlatformId,
-  MobileSyncedAccount,
-  MobileSyncedApproval,
-  MobileSyncedBot,
-  MobileSyncedDecision,
-  MobileSyncedGroup,
-  MobileSyncedMessage,
-  MobileSyncedRoom,
-  MobileSyncedRoomMemory,
-  MobileSyncedRoomMessage,
-  MobileSyncedTask,
-  MobileWorkspaceSnapshot
+import {
+  MOBILE_ALL_PLATFORM_IDS,
+  MOBILE_ROOM_REFERENCE_MAX_CHARS,
+  MOBILE_ROOM_REFERENCE_MAX_ITEMS,
+  type MobilePlatformId,
+  type MobileSyncedAccount,
+  type MobileSyncedApproval,
+  type MobileSyncedBot,
+  type MobileSyncedDecision,
+  type MobileSyncedGroup,
+  type MobileSyncedLiveRun,
+  type MobileSyncedMessage,
+  type MobileSyncedRoom,
+  type MobileSyncedRoomMemory,
+  type MobileSyncedRoomMessage,
+  type MobileSyncedRoomReference,
+  type MobileSyncedTask,
+  type MobileWorkspaceSnapshot
 } from '@shared/mobileSync'
 import { taskColumn, type LinkTask, type TaskStats } from '@shared/tasks'
 import { useTasks } from '@/store/taskStore'
 import { getBridge } from '@/lib/bridge'
-import type { CollabRoom, RoomMember, RoomMessage } from '@/rooms/model'
+import type { CollabRoom, RoomMember, RoomMessage, RoomReference } from '@/rooms/model'
+import { sliceSafe } from '@/rooms/roomMemory'
 import type { RoomTurnProgress } from '@/rooms/roomStore'
 import { useRooms } from '@/rooms/roomStore'
 import { useBotStore } from '@/store/botStore'
@@ -233,23 +239,33 @@ export function resolveMediaForMobile(
   return resolveMobileMedia(accountId, rawMedia, attachments, onResolved).media
 }
 
-const MOBILE_PLATFORM_IDS = new Set<string>([
-  'meta-muse',
-  'grok',
-  'hark',
-  'dot',
-  'hermes',
-  'antigravity',
-  'cue',
-  'ds-bot',
-  'orca',
-  'kiro',
-  'claude-code',
-  'openclaw'
-])
+/**
+ * Every desktop platform is emitted into the full snapshot; the main-process
+ * server strips `'orca'` and the five extended platforms per client unless
+ * that client advertised `orca-platform-v1` / `extended-platforms-v1`.
+ */
+const MOBILE_PLATFORM_IDS = new Set<string>(MOBILE_ALL_PLATFORM_IDS)
 
 function toMobilePlatformId(platformId: PlatformId): MobilePlatformId | undefined {
   return MOBILE_PLATFORM_IDS.has(platformId) ? (platformId as MobilePlatformId) : undefined
+}
+
+/** Bounds room text attachments for the mobile wire (12 items, 2,000 chars each). */
+export function mapRoomReferencesForMobile(
+  references: readonly RoomReference[] | undefined
+): MobileSyncedRoomReference[] | undefined {
+  if (!references?.length) return undefined
+  const out: MobileSyncedRoomReference[] = []
+  for (const ref of references) {
+    if (!ref || typeof ref.text !== 'string') continue
+    const text = ref.text.length > MOBILE_ROOM_REFERENCE_MAX_CHARS
+      ? sliceSafe(ref.text, 0, MOBILE_ROOM_REFERENCE_MAX_CHARS)
+      : ref.text
+    if (!text.trim()) continue
+    out.push({ label: typeof ref.label === 'string' ? ref.label : '', text })
+    if (out.length >= MOBILE_ROOM_REFERENCE_MAX_ITEMS) break
+  }
+  return out.length > 0 ? out : undefined
 }
 
 interface CachedBotMessage {
@@ -300,6 +316,9 @@ interface CachedMobileRoom {
   memoryOut: MobileSyncedRoomMemory | undefined
   promptBudget: CollabRoom['promptBudget']
   promptBudgetOut: MobileSyncedRoom['promptBudget']
+  branchOriginRef: CollabRoom['branchOrigin']
+  branchOriginParentTitle: string | undefined
+  branchOriginOut: MobileSyncedRoom['branchOrigin']
   mapped: MobileSyncedRoom
 }
 
@@ -311,14 +330,14 @@ interface CachedMobileRoom {
 export function createMobileSnapshotBuilder(): (
   onMediaResolved?: () => void,
   approvals?: Record<string, MobileSyncedApproval[]>,
-  decisions?: readonly MobileSyncedDecision[]
+  decisions?: readonly MobileSyncedDecision[],
+  activeRuns?: readonly MobileSyncedLiveRun[]
 ) => MobileWorkspaceSnapshot {
   let accountsRef: Record<string, BotAccount> | undefined
   let accountsOut: Record<string, MobileSyncedAccount> = {}
 
   let botsRef: readonly Bot[] | undefined
   let messagesRef: Record<string, ChatMessage[]> | undefined
-  let desktopOnlyBots = new Set<string>()
   let botPlatformById = new Map<string, PlatformId>()
   let botsOut: MobileSyncedBot[] = []
   const botEntryCache = new WeakMap<Bot, { lastMsgAt: number; mapped: MobileSyncedBot }>()
@@ -334,6 +353,9 @@ export function createMobileSnapshotBuilder(): (
   let decisionsSource: readonly MobileSyncedDecision[] | undefined
   let decisionsAccountsRef: Record<string, MobileSyncedAccount> | undefined
   let decisionsOut: MobileSyncedDecision[] = []
+
+  let activeRunsSource: readonly MobileSyncedLiveRun[] | undefined
+  let activeRunsOut: MobileSyncedLiveRun[] = []
 
   let onlineBotsRef: readonly Bot[] | undefined
   let onlineAccountsRef: Record<string, BotAccount> | undefined
@@ -381,6 +403,7 @@ export function createMobileSnapshotBuilder(): (
     const resolved = m.media?.length
       ? resolveMobileMedia(m.mediaSource?.accountId ?? '', m.media, undefined, onMediaResolved)
       : { media: undefined, revalidate: false }
+    const references = mapRoomReferencesForMobile(m.references)
     const mapped: MobileSyncedRoomMessage = {
       id: m.id,
       author: m.author,
@@ -391,7 +414,8 @@ export function createMobileSnapshotBuilder(): (
       ...(m.final ? { final: true } : {}),
       ...(m.handoffBotIds?.length ? { handoffBotIds: m.handoffBotIds } : {}),
       ...(resolved.media ? { media: resolved.media } : {}),
-      ...(m.turnUsage ? { turnUsage: m.turnUsage } : {})
+      ...(m.turnUsage ? { turnUsage: m.turnUsage } : {}),
+      ...(references ? { references } : {}),
     }
     roomMessageCache.set(m, { mediaVersion: mediaCacheVersion, revalidate: resolved.revalidate, mapped })
     return mapped
@@ -400,7 +424,8 @@ export function createMobileSnapshotBuilder(): (
   return function buildWorkspaceSnapshot(
     onMediaResolved?: () => void,
     approvals: Record<string, MobileSyncedApproval[]> = {},
-    decisions?: readonly MobileSyncedDecision[]
+    decisions?: readonly MobileSyncedDecision[],
+    activeRuns?: readonly MobileSyncedLiveRun[]
   ): MobileWorkspaceSnapshot {
     const s = useBotStore.getState()
     const roomState = useRooms.getState()
@@ -409,7 +434,6 @@ export function createMobileSnapshotBuilder(): (
     if (accountsRef !== s.accounts) {
       const next: Record<string, MobileSyncedAccount> = {}
       for (const [id, acc] of Object.entries(s.accounts)) {
-        if (isDesktopOnlyMobilePlatform(acc.platformId)) continue
         next[id] = {
           id: acc.id,
           platformId: acc.platformId,
@@ -424,11 +448,9 @@ export function createMobileSnapshotBuilder(): (
     }
 
     if (botsRef !== s.bots) {
-      desktopOnlyBots = new Set<string>()
       botPlatformById = new Map<string, PlatformId>()
       for (const b of s.bots) {
-        if (isDesktopOnlyMobilePlatform(b.platformId)) desktopOnlyBots.add(b.id)
-        else botPlatformById.set(b.id, b.platformId)
+        botPlatformById.set(b.id, b.platformId)
       }
     }
 
@@ -436,7 +458,6 @@ export function createMobileSnapshotBuilder(): (
       let same = botsRef === s.bots && botsOut.length > 0
       const nextBots: MobileSyncedBot[] = []
       for (const b of s.bots) {
-        if (isDesktopOnlyMobilePlatform(b.platformId)) continue
         const botMsgs = s.messages[b.id] ?? []
         const lastMsgAt = botMsgs.length ? botMsgs[botMsgs.length - 1]!.createdAt : b.createdAt
         const cached = botEntryCache.get(b)
@@ -468,7 +489,6 @@ export function createMobileSnapshotBuilder(): (
       const nextMessages: Record<string, MobileSyncedMessage[]> = {}
       const activeBotIds = new Set<string>()
       for (const [botId, list] of Object.entries(s.messages)) {
-        if (desktopOnlyBots.has(botId)) continue
         activeBotIds.add(botId)
         const start = Math.max(0, list.length - MAX_MESSAGES_PER_BOT)
         const cachedTail = botTailCache.get(botId)
@@ -536,6 +556,11 @@ export function createMobileSnapshotBuilder(): (
       if (!same) decisionsOut = filtered
     }
 
+    if (activeRuns !== undefined && activeRunsSource !== activeRuns) {
+      activeRunsSource = activeRuns
+      activeRunsOut = activeRuns as MobileSyncedLiveRun[]
+    }
+
     if (onlineBotsRef !== s.bots || onlineAccountsRef !== s.accounts) {
       onlineBotsRef = s.bots
       onlineAccountsRef = s.accounts
@@ -549,6 +574,7 @@ export function createMobileSnapshotBuilder(): (
 
     let sameRooms = mediaChanged === false
     const nextRooms: MobileSyncedRoom[] = []
+    const roomsById = new Map(roomState.rooms.map((r) => [r.id, r]))
     for (let i = 0; i < roomState.rooms.length; i++) {
       const room = roomState.rooms[i]!
       const speaker = roomState.speakers[room.id]
@@ -557,6 +583,11 @@ export function createMobileSnapshotBuilder(): (
       const liveReply = roomState.liveReplies[room.id]
       const lastMessage = room.messages.at(-1)
       const cached = roomCache.get(room) ?? lastRoomCacheById.get(room.id)
+
+      const parentRoom = room.branchOrigin ? roomsById.get(room.branchOrigin.parentRoomId) : undefined
+      const parentRoomTitle = room.branchOrigin
+        ? (parentRoom?.title || room.branchOrigin.parentRoomTitle || undefined)
+        : undefined
 
       const roomBaseUnchanged =
         cached &&
@@ -577,7 +608,9 @@ export function createMobileSnapshotBuilder(): (
         cached.messageCount === room.messages.length &&
         cached.lastMessage === lastMessage &&
         cached.memoryRef === room.memory &&
-        cached.promptBudget === room.promptBudget
+        cached.promptBudget === room.promptBudget &&
+        cached.branchOriginRef === room.branchOrigin &&
+        cached.branchOriginParentTitle === parentRoomTitle
 
       if (
         roomBaseUnchanged &&
@@ -680,6 +713,8 @@ export function createMobileSnapshotBuilder(): (
           : mapRoomMessageCached(liveReply, onMediaResolved)
       }
 
+      // Compact memory for `room-memory-v1` clients: decisions, artifacts, and
+      // notes only; verbose digest/archivedDecisions stay desktop-only.
       const memoryOut: MobileSyncedRoomMemory | undefined = !room.memory
         ? undefined
         : cached?.memoryRef === room.memory
@@ -689,8 +724,6 @@ export function createMobileSnapshotBuilder(): (
               foldedCount: room.memory.foldedCount,
               decisions: room.memory.decisions.map((d) => `[${d.author}] ${d.text}`),
               artifacts: room.memory.artifacts.map((a) => a.ref),
-              digest: room.memory.digest.map((d) => `#${d.index} ${d.author}: ${d.text}`),
-              ...(room.memory.archive?.length ? { archivedDecisions: room.memory.archive.map((d) => `[${d.author}] ${d.text}`) } : {}),
               ...(room.memory.notes ? { notes: room.memory.notes } : {}),
               updatedAtMs: room.memory.updatedAt
             }
@@ -701,6 +734,17 @@ export function createMobileSnapshotBuilder(): (
           ? cached.promptBudgetOut
           : { ...room.promptBudget, preset: room.promptBudget.preset ?? 'default' }
 
+      const branchOriginOut: MobileSyncedRoom['branchOrigin'] = !room.branchOrigin
+        ? undefined
+        : cached?.branchOriginRef === room.branchOrigin && cached.branchOriginParentTitle === parentRoomTitle
+          ? cached.branchOriginOut
+          : {
+              parentRoomId: room.branchOrigin.parentRoomId,
+              parentMessageId: room.branchOrigin.parentMessageId,
+              ...(parentRoomTitle ? { parentRoomTitle } : {}),
+              branchedAt: room.branchOrigin.branchedAt
+            }
+
       const sameRoomOutput = Boolean(
         cached &&
         sameTaskSnapshot &&
@@ -708,7 +752,8 @@ export function createMobileSnapshotBuilder(): (
         cached.liveReplyOut === liveReplyOut &&
         cached.messagesOut === messagesForRoom &&
         cached.memoryOut === memoryOut &&
-        cached.promptBudgetOut === promptBudgetOut
+        cached.promptBudgetOut === promptBudgetOut &&
+        cached.branchOriginOut === branchOriginOut
       )
       const mapped: MobileSyncedRoom = sameRoomOutput && cached
         ? cached.mapped
@@ -732,6 +777,7 @@ export function createMobileSnapshotBuilder(): (
             ...(liveReplyOut ? { liveReply: liveReplyOut } : {}),
             ...(memoryOut ? { memory: memoryOut } : {}),
             ...(promptBudgetOut ? { promptBudget: promptBudgetOut } : {}),
+            ...(branchOriginOut ? { branchOrigin: branchOriginOut } : {}),
             updatedAtMs: lastMessage?.createdAt ?? room.createdAt ?? 0
           }
       const cacheEntry: CachedMobileRoom = {
@@ -764,6 +810,9 @@ export function createMobileSnapshotBuilder(): (
         memoryOut,
         promptBudget: room.promptBudget,
         promptBudgetOut,
+        branchOriginRef: room.branchOrigin,
+        branchOriginParentTitle: parentRoomTitle,
+        branchOriginOut,
         mapped
       }
       roomCache.set(room, cacheEntry)
@@ -794,7 +843,7 @@ export function createMobileSnapshotBuilder(): (
       version: 1,
       updatedAtMs: Date.now(),
       hostName: 'Link Desktop',
-      selectedBotId: s.selectedBotId && desktopOnlyBots.has(s.selectedBotId) ? null : s.selectedBotId,
+      selectedBotId: s.selectedBotId,
       groups: groupsOut,
       bots: botsOut,
       accounts: accountsOut,
@@ -802,7 +851,8 @@ export function createMobileSnapshotBuilder(): (
       approvals: approvalsOut,
       rooms: roomsOut,
       ...(decisions !== undefined ? { decisions: decisionsOut } : {}),
-      ...(tasksOut?.length ? { tasks: tasksOut } : {})
+      ...(tasksOut?.length ? { tasks: tasksOut } : {}),
+      ...(activeRuns !== undefined ? { activeRuns: activeRunsOut } : {})
     }
   }
 }

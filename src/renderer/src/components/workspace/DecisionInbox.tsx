@@ -8,9 +8,10 @@ import {
   useState,
   type ReactNode
 } from 'react'
-import { ArrowRight, Check, Clock3, Inbox, Loader2 } from 'lucide-react'
+import { ArrowRight, Check, ChevronDown, Clock3, Code2, Inbox, Loader2 } from 'lucide-react'
 import type { MuseApproval } from '@adapters/types'
 import { adapterRegistry } from '@adapters/registry'
+import { escapeMiniAppDisplayText } from '@shared/miniApps'
 import { formatRelativeTime, type WorkspaceApprovalEntry } from '@/components/canvas/canvasView'
 import { useWorkspaceApprovals } from '@/components/canvas/useWorkspaceApprovals'
 import { ArkRelayOrbSvg, ArkShieldVaultSvg } from '@/components/ui/ArkGlyphs'
@@ -35,6 +36,7 @@ import {
   reduceDecisionInboxState,
   type DecisionDecideOutcome,
   type DecisionItem,
+  type DecisionMiniAppMeta,
   type DecisionOption,
   type DecisionSource,
   type DecisionSourceKind
@@ -45,6 +47,14 @@ import {
 } from '@/workspace/credentialDecisionSource'
 import { dispatchDecisionSource, dispatchDecisionSourceName } from '@/workspace/dispatchDecisionSource'
 import { dsBotSecretDecisionSource } from '@/workspace/dsBotSecretDecisionSource'
+import {
+  miniAppDecisionSource,
+  miniAppDecisionSourceName
+} from '@/workspace/miniAppDecisionSource'
+import {
+  peerSyncDecisionSource,
+  peerSyncDecisionSourceName
+} from '@/workspace/peerSyncDecisionSource'
 import type { DsBotSecretRequestView, DsBotSecretScopeChoice } from '@shared/ipc'
 import { DsBotSecretCard } from '@/components/dsbot/DsBotSecretCard'
 
@@ -67,6 +77,10 @@ export interface DecisionInboxProps {
 }
 
 function localizeOptionLabel(item: DecisionItem, option: DecisionOption): string {
+  if (item.miniApp) {
+    if (option.id === 'approve') return t('Approve')
+    if (option.id === 'reject') return t('Reject')
+  }
   const route = item.optionRoutes?.[option.id]
   if (route?.labelVariant) {
     switch (route.labelVariant) {
@@ -359,6 +373,69 @@ function DsBotDecisionCard({
   )
 }
 
+function formatSchemaPreview(schema: Record<string, unknown>): string {
+  try {
+    return escapeMiniAppDisplayText(JSON.stringify(schema, null, 2))
+  } catch {
+    return '{}'
+  }
+}
+
+function MiniAppDecisionPreview({ meta }: { meta: DecisionMiniAppMeta }) {
+  const [codeOpen, setCodeOpen] = useState(false)
+  const digestPrefix = meta.digest.slice(0, 12)
+  return (
+    <div className="mt-2.5 flex flex-col gap-2 rounded-xl bg-sunken/70 p-2.5 text-[12px]" data-miniapp-preview={meta.appId}>
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <span className="rounded-full bg-accent-600/12 px-2 py-0.5 font-medium text-accent-700">
+          {t('Compute-only · No permissions')}
+        </span>
+        <code className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-secondary">
+          {escapeMiniAppDisplayText(meta.appId)}
+        </code>
+        <span className="text-ink-muted" title={meta.digest}>
+          {t('Digest: {digest}', { digest: `${digestPrefix}…` })}
+        </span>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <div>
+          <span className="block text-[11px] font-medium text-ink-muted">{t('Input schema')}</span>
+          <pre className="mt-1 max-h-28 overflow-auto rounded-lg bg-surface px-2 py-1.5 font-mono text-[11px] leading-4 text-ink-secondary">
+            {formatSchemaPreview(meta.inputSchema)}
+          </pre>
+        </div>
+        <div>
+          <span className="block text-[11px] font-medium text-ink-muted">{t('Output schema')}</span>
+          <pre className="mt-1 max-h-28 overflow-auto rounded-lg bg-surface px-2 py-1.5 font-mono text-[11px] leading-4 text-ink-secondary">
+            {formatSchemaPreview(meta.outputSchema)}
+          </pre>
+        </div>
+      </div>
+      <div>
+        <button
+          type="button"
+          onClick={() => setCodeOpen((v) => !v)}
+          aria-expanded={codeOpen}
+          data-miniapp-code-toggle="true"
+          className="inline-flex items-center gap-1 text-[12px] font-medium text-ink-secondary hover:text-ink"
+        >
+          <Code2 className="size-3.5" aria-hidden />
+          {codeOpen ? t('Hide source code') : t('Review source code')}
+          <ChevronDown className={cn('size-3.5 transition-transform', codeOpen && 'rotate-180')} aria-hidden />
+        </button>
+        {codeOpen && (
+          <pre
+            data-miniapp-code="true"
+            className="mt-1.5 max-h-56 overflow-auto rounded-lg border border-line/60 bg-surface px-2.5 py-2 font-mono text-[11.5px] leading-[17px] whitespace-pre text-ink"
+          >
+            <code>{escapeMiniAppDisplayText(meta.code)}</code>
+          </pre>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export const DecisionCard = memo(function DecisionCard({
   row,
   now,
@@ -465,6 +542,7 @@ export const DecisionCard = memo(function DecisionCard({
               {item.detail}
             </p>
           )}
+          {item.miniApp && <MiniAppDecisionPreview meta={item.miniApp} />}
 
           {isResolved && (
             <p role="status" className="mt-2 inline-flex items-center gap-1 text-[12px] font-medium text-status-online-ink">
@@ -694,8 +772,10 @@ export interface WorkspaceDecisionInboxProps {
 const defaultDecisionTimestampTracker = createDecisionTimestampTracker()
 const DEFAULT_EXTRA_DECISION_SOURCES: readonly DecisionSource[] = [
   dispatchDecisionSource,
+  miniAppDecisionSource,
   credentialDecisionSource,
-  dsBotSecretDecisionSource
+  dsBotSecretDecisionSource,
+  peerSyncDecisionSource
 ]
 
 export function collectWorkspaceDecisionItems(
@@ -807,6 +887,7 @@ export function WorkspaceDecisionInbox({
     const bridge = getBridge()
     const unsubscribeDispatch = bridge?.dispatchMcp?.onDecisionsChanged?.(pull)
     const unsubscribeVault = bridge?.credentialVault?.onDecisionsChanged?.(pull)
+    const unsubscribePeerSync = bridge?.peerSync?.onStateChanged?.(() => pull())
     const unsubscribeSecrets = useDsBotSecretsStore.subscribe((state, prev) => {
       if (state.byAccount !== prev.byAccount) pull()
     })
@@ -815,6 +896,7 @@ export function WorkspaceDecisionInbox({
       clearInterval(timer)
       unsubscribeDispatch?.()
       unsubscribeVault?.()
+      unsubscribePeerSync?.()
       unsubscribeSecrets()
     }
   }, [registry, shouldPullExternal, applyExternalItems])
@@ -858,10 +940,14 @@ export function WorkspaceDecisionInbox({
 
   const resolveSourceName = useCallback(
     (item: DecisionItem) => {
+      const miniAppLabel = miniAppDecisionSourceName(item)
+      if (miniAppLabel) return miniAppLabel
       const credentialLabel = credentialDecisionSourceName(item)
       if (credentialLabel) return credentialLabel
       const dispatchLabel = dispatchDecisionSourceName(item)
       if (dispatchLabel) return dispatchLabel
+      const peerSyncLabel = peerSyncDecisionSourceName(item)
+      if (peerSyncLabel) return peerSyncLabel
       if (item.roomId) return rooms.find((room) => room.id === item.roomId)?.title ?? item.roomId
       if (item.botId) return bots.find((bot) => bot.id === item.botId)?.name ?? item.botId
       return undefined

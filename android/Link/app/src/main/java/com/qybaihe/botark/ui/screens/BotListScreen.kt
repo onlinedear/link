@@ -59,6 +59,7 @@ import com.qybaihe.botark.model.BridgeConnectionState
 import com.qybaihe.botark.model.PlatformId
 import com.qybaihe.botark.model.SyncedBot
 import com.qybaihe.botark.ui.components.BotAvatar
+import com.qybaihe.botark.ui.components.LiveRunsSection
 import com.qybaihe.botark.ui.components.PlatformBadgePill
 import com.qybaihe.botark.ui.components.PlatformIcon
 import com.qybaihe.botark.ui.theme.ArkColors
@@ -81,6 +82,8 @@ fun BotListScreen(
     onPickPlatform: (PlatformId) -> Unit,
     onReconnect: () -> Unit,
     onOpenSettings: () -> Unit = {}
+    onOpenRoom: (String) -> Unit = {},
+    onStopLiveRun: (String) -> Unit = {}
 ) {
     val palette = ArkColors.current
     var selectedPlatform by remember { mutableStateOf<PlatformId?>(null) }
@@ -210,6 +213,18 @@ fun BotListScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    if (state.liveRuns.isNotEmpty()) {
+                        item(key = "live_runs") {
+                            LiveRunsSection(
+                                state = state,
+                                onOpenBot = onOpenBot,
+                                onOpenRoom = onOpenRoom,
+                                onStopRun = onStopLiveRun,
+                                modifier = Modifier.padding(horizontal = 18.dp)
+                            )
+                        }
+                    }
+
                     item {
                         PlatformFilterRow(
                             bots = state.snapshot.bots,
@@ -314,11 +329,12 @@ private fun InlineConnectionChip(
     val palette = ArkColors.current
     val dotColor = when (state.connectionState) {
         is BridgeConnectionState.Connected -> palette.emerald
-        is BridgeConnectionState.Connecting -> palette.amber
+        is BridgeConnectionState.Connecting, is BridgeConnectionState.Syncing -> palette.amber
         else -> if (state.hasStandaloneBots) palette.emerald else palette.textTertiary
     }
     val label = when (val cs = state.connectionState) {
         is BridgeConnectionState.Connected -> cs.hostName
+        is BridgeConnectionState.Syncing -> tr("${cs.hostName} · 同步中")
         is BridgeConnectionState.Connecting -> tr("连接中")
         is BridgeConnectionState.Offline -> if (state.hasStandaloneBots) tr("独立运行") else tr("${cs.hostName} 离线")
         is BridgeConnectionState.Unpaired -> if (state.hasStandaloneBots) tr("独立运行") else tr("未配对")
@@ -343,7 +359,7 @@ private fun InlineConnectionChip(
         LivingPulseDot(
             color = dotColor,
             size = 6.dp,
-            animated = state.connectionState.isBridgeConnected
+            animated = state.connectionState.isDesktopReachable
         )
         Text(
             text = label,

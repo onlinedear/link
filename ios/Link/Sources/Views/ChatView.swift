@@ -27,7 +27,9 @@ struct ChatView: View {
     @State private var attachError: String?
     @State private var previewImageItem: PreviewableImageItem?
     @State private var previewVideoItem: PreviewableVideoItem?
-    @FocusState private var composerFocused: Bool
+    @State private var exportPresenter = TranscriptExportPresenter()
+    @State private var templateState = PromptTemplateComposerState()
+    @State private var didRequestTemplates = false
 
     private var bot: SyncedBot? {
         store.snapshot.bots.first { $0.id == botId }
@@ -93,12 +95,21 @@ struct ChatView: View {
                     }
             }
         }
+        .sheet(item: $templateState.fillingTemplate) { template in
+            PromptTemplateFillSheet(
+                template: template,
+                contextName: bot?.name ?? ""
+            ) { values in
+                templateState.insert(template, values: values, draft: &draft, contextName: bot?.name ?? "")
+            }
+        }
+        .transcriptExportOverlay(exportPresenter)
     }
 
     private func studioCanvas(for bot: SyncedBot) -> some View {
         let isTyping = store.typingByBotId[bot.id] == true
         let canSend = store.canSend(to: bot)
-        let canAttach = store.connectionState.isBridgeConnected
+        let canAttach = store.canAttachPhotos
 
         return VStack(spacing: 0) {
 
@@ -202,6 +213,17 @@ struct ChatView: View {
                 }
             }
 
+            if canSend, !store.promptTemplates.isEmpty, let slashQuery = templateState.slashQuery(in: draft) {
+                PromptTemplateSlashPopup(
+                    suggestions: templateState.suggestions(in: draft, templates: store.promptTemplates),
+                    query: slashQuery.query
+                ) { template in
+                    templateState.select(template, draft: &draft, contextName: bot.name)
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 4)
+            }
+
             // Floating tactile pill composer
             HStack(alignment: .bottom, spacing: 6) {
                 if canAttach {
@@ -244,17 +266,17 @@ struct ChatView: View {
                     .padding(.vertical, 4)
                 }
 
-                TextField(
-                    canSend ? String.localizedStringWithFormat(String(localized: "Message %@…"), bot.name) : String(localized: "Offline · Read Only"),
+                ComposerTextView(
                     text: $draft,
-                    axis: .vertical
+                    placeholder: canSend
+                        ? String.localizedStringWithFormat(String(localized: "Message %@…"), bot.name)
+                        : String(localized: "Offline · Read Only"),
+                    isEnabled: canSend,
+                    isComposing: $templateState.isComposing,
+                    pendingCaretUTF16: $templateState.pendingCaretUTF16
                 )
-                .font(ArkFont.regular(14))
-                .lineLimit(1...5)
-                .focused($composerFocused)
-                .disabled(!canSend)
                 .padding(.horizontal, 4)
-                .padding(.vertical, 9)
+                .padding(.vertical, 1)
 
                 if isTyping {
                     Button {
@@ -306,6 +328,21 @@ struct ChatView: View {
             .padding(.bottom, 10)
         }
         .background(ArkTheme.canvas.ignoresSafeArea())
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                TranscriptExportMenuButton(
+                    isEnabled: store.connectionState.isDesktopReachable && !bot.isStandaloneWeb,
+                    presenter: exportPresenter
+                ) { format in
+                    try await store.exportBotTranscript(botId: bot.id, format: format)
+                }
+            }
+        }
+        .onChange(of: draft) { _, newDraft in
+            if templateState.slashQuery(in: newDraft) != nil {
+                requestTemplatesIfNeeded()
+            }
+        }
         .studioToolbar(
             onBack: onBack,
             actions: bot.platformId.supportsQuickNewSession ? [
@@ -338,6 +375,12 @@ struct ChatView: View {
                 }
             }
         }
+    }
+
+    private func requestTemplatesIfNeeded() {
+        guard !didRequestTemplates, store.promptTemplates.isEmpty else { return }
+        didRequestTemplates = true
+        Task { await store.refreshPromptTemplates() }
     }
 
     private func loadPickedItems(_ items: [PhotosPickerItem]) async {
@@ -431,8 +474,13 @@ struct ChatView: View {
         if store.directOpenClawActive(for: bot) != nil {
             return String(localized: "Direct OpenClaw Connection")
         }
-        if case .connected(let host, _) = store.connectionState {
+        switch store.connectionState {
+        case .connected(let host, _):
             return String.localizedStringWithFormat(String(localized: "%@ · Desktop Bridge"), host)
+        case .syncing(let host, _):
+            return String.localizedStringWithFormat(String(localized: "%@ · Syncing"), host)
+        default:
+            break
         }
         if store.directCredential(for: bot) != nil {
             return String(localized: "Direct Hermes Connection")

@@ -46,6 +46,24 @@ export interface RoomReference {
   text: string
 }
 
+/** Lightweight parent link stored on a room branched from another local room (#272). */
+export interface RoomBranchOrigin {
+  parentRoomId: string
+  parentMessageId: string
+  branchedAtMessageCount: number
+  branchedAt: number
+  /** Parent title captured at branch time, shown as a fallback after the parent is deleted. */
+  parentRoomTitle?: string
+}
+
+/** Provenance attached to a user-attributed conclusion sent from a branch back to its parent room. */
+export interface RoomMessageBranchSource {
+  roomId: string
+  roomTitle: string
+  messageId: string
+  author: string
+}
+
 export interface RoomMessage {
   id: string
   author: string
@@ -62,6 +80,8 @@ export interface RoomMessage {
   sourceMessageId?: string
   /** Local schedule ID when this human brief was sent by a scheduled automation. */
   scheduleId?: string
+  /** Present when this user-attributed message was sent back from a branched room. */
+  branchSource?: RoomMessageBranchSource
   createdAt?: number
   /** A member asked the human (room_ask_human); `options` render as answer buttons. */
   question?: { options?: string[] }
@@ -116,6 +136,8 @@ export interface CollabRoom {
   curation?: import('./memoryCuration').RoomCuration
   /** Optional per-room per-turn prompt injection budget (defaults to the `default` preset). */
   promptBudget?: RoomPromptBudget
+  /** Present on a local room branched from a parent room message; never injected into prompts (mirrored to mobile as `MobileSyncedRoom.branchOrigin`). */
+  branchOrigin?: RoomBranchOrigin
 }
 
 /** The member question the human has not answered yet: the room's latest visible post. */

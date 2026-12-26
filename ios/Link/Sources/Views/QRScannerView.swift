@@ -191,7 +191,7 @@ struct QRScannerSheet: View {
             dismiss()
             return
         }
-        if store.connectionState.isBridgeConnected {
+        if store.connectionState.isDesktopReachable {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             dismiss()
         } else {

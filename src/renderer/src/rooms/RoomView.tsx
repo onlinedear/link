@@ -14,6 +14,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { getPlatform } from '@adapters/platforms'
 import {
   ArrowUp,
+  ArrowUpLeft,
   Bell,
   BellRing,
   CalendarClock,
@@ -23,6 +24,7 @@ import {
   CircleHelp,
   Copy,
   MessagesSquare,
+  GitBranch,
   Paperclip,
   Pin,
   PinOff,
@@ -58,7 +60,9 @@ import { NumberStepper } from '@/components/ui/Controls'
 import { TextInput } from '@/components/ui/Field'
 import { NotionAvatar } from '@/components/ui/NotionAvatar'
 import { IconButton } from '@/components/ui/IconButton'
-import { Menu, MenuContent, MenuItem, MenuTrigger, MENU_SURFACE } from '@/components/ui/Menu'
+import { MENU_SURFACE } from '@/components/ui/Menu'
+import { TranscriptExportMenu } from '@/components/chat/TranscriptExportMenu'
+import { buildRoomTranscript } from '@/lib/conversationExport'
 import { PlatformGlyph } from '@/components/ui/PlatformGlyph'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { cn } from '@/lib/cn'
@@ -83,10 +87,13 @@ import {
   type RoomReference
 } from './model'
 import { RoomAvatarCluster } from './RoomAvatarCluster'
+import { BranchSourceBadge, RoomBranchBanner, SendConclusionDialog } from './RoomBranchControls'
+import { canBranchRoom } from './roomBranch'
 import { RoomGoalStrip } from './RoomGoalStrip'
-import { exportRoomJsonFile, exportRoomMarkdownFile, NEW_ROOM_ID } from './roomExport'
+import { exportRoomMarkdownFile, NEW_ROOM_ID } from './roomExport'
 import {
   addRoom,
+  branchRoom,
   continueRoom,
   markRoomReadIfViewing,
   retryRoomBrief,
@@ -508,16 +515,22 @@ export const RoomMessageRow = memo(function RoomMessageRow({
   finalDeliverable,
   awaitingAnswer = false,
   onAnswer,
+  isLive = false,
   onMentionReply,
-  onExport
+  onExport,
+  onBranch,
+  onSendToParent
 }: {
   members: RoomMember[]
   message: RoomMessage
   finalDeliverable: boolean
   awaitingAnswer?: boolean
   onAnswer?: (answer: string) => void
+  isLive?: boolean
   onMentionReply: (memberName: string) => void
   onExport: (messageId: string) => void
+  onBranch?: (messageId: string) => void
+  onSendToParent?: (messageId: string) => void
 }) {
   useDesktopLocale()
   const t = useT()
@@ -538,7 +551,7 @@ export const RoomMessageRow = memo(function RoomMessageRow({
     const fromSlack = message.author.startsWith('Slack ')
     const fromWecom = message.id.startsWith('wecom-') || message.author.startsWith(WECOM_AUTHOR_PREFIX)
     return (
-      <div className="mx-auto flex w-full max-w-[780px] flex-col items-end gap-1 animate-veil-in">
+      <div className="group mx-auto flex w-full max-w-[780px] flex-col items-end gap-1 animate-veil-in">
         {fromSlack && (
           <span className="inline-flex items-center gap-1 px-1 text-[11px] text-ink-muted">
             <ArkSlackWeaveSvg className="size-3" /> {message.author.replace(/^Slack\s+/, '')}
@@ -555,12 +568,26 @@ export const RoomMessageRow = memo(function RoomMessageRow({
             <CalendarClock className="size-3" aria-hidden /> {t('Scheduled')}
           </span>
         )}
+        {message.branchSource && <BranchSourceBadge source={message.branchSource} />}
         <div className="max-w-[76%] rounded-[20px] bg-bubble-user px-4 py-2.5 text-[14px] leading-[22px] whitespace-pre-wrap break-words text-main">
           <HighlightMentions text={message.text} members={members} invert />
         </div>
         {message.references && message.references.length > 0 && (
           <div className="max-w-[76%]">
             <ReferenceList references={message.references} />
+          </div>
+        )}
+        {onBranch && !isLive && (
+          <div className="flex items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+            <button
+              type="button"
+              data-testid="room-branch-from-here"
+              onClick={() => onBranch(message.id)}
+              className="press inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-ink-muted hover:bg-hover hover:text-ink"
+            >
+              <GitBranch className="size-3" aria-hidden />
+              {t('Branch from here')}
+            </button>
           </div>
         )}
       </div>
@@ -633,6 +660,30 @@ export const RoomMessageRow = memo(function RoomMessageRow({
               >
                 <ArkExportDocSvg className="size-3.5" />
               </button>
+              {onSendToParent && !isLive && Boolean(cleanText.trim()) && (
+                <button
+                  type="button"
+                  data-testid="room-send-to-parent"
+                  onClick={() => onSendToParent(message.id)}
+                  title={t('Send conclusion to parent room')}
+                  aria-label={t('Send conclusion to parent room')}
+                  className="press-icon grid size-7 place-items-center rounded-full text-ink-secondary hover:bg-hover hover:text-ink"
+                >
+                  <ArrowUpLeft className="size-3.5" />
+                </button>
+              )}
+              {onBranch && !isLive && (
+                <button
+                  type="button"
+                  data-testid="room-branch-from-here"
+                  onClick={() => onBranch(message.id)}
+                  title={t('Branch from here')}
+                  aria-label={t('Branch from here')}
+                  className="press-icon grid size-7 place-items-center rounded-full text-ink-secondary hover:bg-hover hover:text-ink"
+                >
+                  <GitBranch className="size-3.5" />
+                </button>
+              )}
             </div>
           </div>
           <div className="px-5 py-4 text-[14px] leading-[23px] text-ink">
@@ -729,6 +780,28 @@ export const RoomMessageRow = memo(function RoomMessageRow({
             className="press inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-ink-muted hover:bg-hover hover:text-ink"
           >
             <ArkMentionLoopSvg className="size-3" />{desktopCopy("追问", "Follow up")}</button>
+          {onBranch && !isLive && (
+            <button
+              type="button"
+              data-testid="room-branch-from-here"
+              onClick={() => onBranch(message.id)}
+              className="press inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-ink-muted hover:bg-hover hover:text-ink"
+            >
+              <GitBranch className="size-3" aria-hidden />
+              {t('Branch from here')}
+            </button>
+          )}
+          {onSendToParent && !isLive && Boolean(cleanText.trim()) && (
+            <button
+              type="button"
+              data-testid="room-send-to-parent"
+              onClick={() => onSendToParent(message.id)}
+              className="press inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-ink-muted hover:bg-hover hover:text-ink"
+            >
+              <ArrowUpLeft className="size-3" aria-hidden />
+              {t('Send to parent')}
+            </button>
+          )}
         </div>
       </div>
     </article>
@@ -736,7 +809,7 @@ export const RoomMessageRow = memo(function RoomMessageRow({
 })
 
 const RoomTranscript = memo(function RoomTranscript({
-  members, messages, finalId, openQuestionId, onAnswer, onMentionReply, onExport
+  members, messages, finalId, openQuestionId, onAnswer, liveMessageId, onMentionReply, onExport, onBranch, onSendToParent
 }: {
   members: RoomMember[]
   messages: RoomMessage[]
@@ -744,8 +817,11 @@ const RoomTranscript = memo(function RoomTranscript({
   /** The member question still waiting for the human (shows its answer buttons). */
   openQuestionId?: string
   onAnswer: (answer: string) => void
+  liveMessageId?: string
   onMentionReply: (name: string) => void
   onExport: (messageId: string) => void
+  onBranch?: (messageId: string) => void
+  onSendToParent?: (messageId: string) => void
 }) {
   return messages.map((message) => (
     <div key={message.id} data-room-message-id={message.id} tabIndex={-1}
@@ -756,8 +832,11 @@ const RoomTranscript = memo(function RoomTranscript({
         finalDeliverable={message.final === true || message.id === finalId}
         awaitingAnswer={message.id === openQuestionId}
         onAnswer={onAnswer}
+        isLive={message.id === liveMessageId}
         onMentionReply={onMentionReply}
         onExport={onExport}
+        onBranch={onBranch}
+        onSendToParent={onSendToParent}
       />
     </div>
   ))
@@ -799,6 +878,10 @@ export function RoomView({ id }: { id: string }) {
   const audience = useRooms((s) => s.externalAudiences[id] ?? s.wecomAudiences[id])
   const wecomLabel = useRooms((s) => s.wecomAudiences[id])?.slice(WECOM_AUTHOR_PREFIX.length)
   const slackAudience = useRooms((s) => s.externalAudiences[id])
+  const slackBound = useRooms((s) => Boolean(s.slackDestinations[id]))
+  const branchParentExists = useRooms((s) =>
+    Boolean(room?.branchOrigin && s.rooms.some((r) => r.id === room.branchOrigin!.parentRoomId))
+  )
   const visibleMessages = useMemo(() => visibleRoomMessages(room?.messages ?? []), [room?.messages])
 
   const bots = useBotStore((s) => s.bots)
@@ -807,6 +890,9 @@ export function RoomView({ id }: { id: string }) {
   const toggleInfoPanel = useBotStore((s) => s.toggleInfoPanel)
   const selectBot = useBotStore((s) => s.selectBot)
 
+  const [conclusionOpen, setConclusionOpen] = useState(false)
+  const [conclusionMessageId, setConclusionMessageId] = useState<string | undefined>(undefined)
+  const [sentToParent, setSentToParent] = useState<{ parentRoomId: string; title: string } | null>(null)
   const [text, setText] = useState('')
   const [references, setReferences] = useState<RoomReference[]>([])
   const [readingFiles, setReadingFiles] = useState(false)
@@ -854,6 +940,12 @@ export function RoomView({ id }: { id: string }) {
   useLayoutEffect(() => {
     resize()
   }, [id, text, resize])
+
+  useEffect(() => {
+    setConclusionOpen(false)
+    setConclusionMessageId(undefined)
+    setSentToParent(null)
+  }, [id])
 
   useLayoutEffect(() => {
     followLatest.current = true
@@ -923,8 +1015,25 @@ export function RoomView({ id }: { id: string }) {
 
   const exportMessage = useCallback((messageId: string) => {
     const current = useRooms.getState().rooms.find((r) => r.id === id)
-    if (current) exportRoomMarkdownFile(current, messageId)
+    if (current) void exportRoomMarkdownFile(current, messageId)
   }, [id])
+
+  const branchable = Boolean(
+    room &&
+    canBranchRoom(room, {
+      slackDestinations: slackBound ? { [id]: true } : undefined,
+      externalAudiences: audience ? { [id]: audience } : undefined
+    })
+  )
+  const handleBranch = useCallback((messageId: string) => {
+    const created = branchRoom(id, messageId)
+    if (created) selectBot(created.id)
+  }, [id, selectBot])
+
+  const handleOpenConclusion = useCallback((messageId?: string) => {
+    setConclusionMessageId(messageId)
+    setConclusionOpen(true)
+  }, [])
 
   const mentionMatch = trailingMention.exec(text)
   const rawQuery = mentionMatch?.[1] ?? ''
@@ -945,7 +1054,7 @@ export function RoomView({ id }: { id: string }) {
       : []
 
   const recipient = room?.members.find((m) => m.botId === room.coordinatorId)?.name ?? room?.title ?? ''
-  const prompts = usePromptSlashMenu(textareaRef, text, setText, resize, recipient, mentionCandidates.length > 0)
+  const prompts = usePromptSlashMenu(textareaRef, text, setText, resize, recipient, mentionCandidates.length > 0, id)
   if (!room) return <CreateRoom />
 
   // Sending is gated while attachment files are still being read, so a brief
@@ -1095,15 +1204,12 @@ export function RoomView({ id }: { id: string }) {
           </IconButton>
           <TranscriptSearchButton />
           {room.messages.length > 0 && (
-            <Menu>
-              <MenuTrigger asChild>
-                <IconButton label={t('Export conversation')}><ArkExportDocSvg /></IconButton>
-              </MenuTrigger>
-              <MenuContent align="end">
-                <MenuItem onSelect={() => exportRoomMarkdownFile(room)}>{t('Download Markdown (.md)')}</MenuItem>
-                <MenuItem onSelect={() => exportRoomJsonFile(room)}>{t('Download JSON (.json)')}</MenuItem>
-              </MenuContent>
-            </Menu>
+            <TranscriptExportMenu
+              getDocument={() => {
+                const current = useRooms.getState().rooms.find((item) => item.id === room.id) ?? room
+                return buildRoomTranscript(current, locale)
+              }}
+            />
           )}
           <IconButton
             label={t(room.pinned ? 'Unpin from sidebar' : 'Pin to sidebar')}
@@ -1123,6 +1229,13 @@ export function RoomView({ id }: { id: string }) {
         </div>
       </PaneHeader>
 
+      {room.branchOrigin && (
+        <RoomBranchBanner
+          room={room}
+          sentTo={sentToParent}
+          onOpenSendConclusion={() => handleOpenConclusion()}
+        />
+      )}
       <TranscriptSearchBar conversationId={id} messages={visibleMessages} focusMessage={focusRoomMessage} />
       <RoomGoalStrip room={room} />
       {error && (
@@ -1222,8 +1335,11 @@ export function RoomView({ id }: { id: string }) {
               finalId={room.finalId}
               openQuestionId={speaker ? undefined : openQuestion(room)?.id}
               onAnswer={(answer) => void submitBrief(id, answer)}
+              liveMessageId={liveReply?.id}
               onMentionReply={insertMention}
               onExport={exportMessage}
+              onBranch={branchable ? handleBranch : undefined}
+              onSendToParent={room.branchOrigin && branchParentExists ? handleOpenConclusion : undefined}
             />
             </ArtifactSendBackContext.Provider>
 
@@ -1433,6 +1549,16 @@ export function RoomView({ id }: { id: string }) {
           </div>
         </div>
       </div>
+
+      {room.branchOrigin && (
+        <SendConclusionDialog
+          branch={room}
+          open={conclusionOpen}
+          initialMessageId={conclusionMessageId}
+          onOpenChange={setConclusionOpen}
+          onSent={(parentRoomId, title) => setSentToParent({ parentRoomId, title })}
+        />
+      )}
     </div>
   )
 }

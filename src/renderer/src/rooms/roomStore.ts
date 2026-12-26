@@ -6,6 +6,7 @@ import { createId } from '@shared/id'
 import { classifyOutboxSendError, type OutboxItem } from '@shared/outbox'
 import { getBridge } from '@/lib/bridge'
 import { desktopCopy } from '@/lib/desktopCopy'
+import { t } from '@/lib/i18n'
 import { usePrefsStore } from '@/store/prefsStore'
 import { cancelPlatformTurn, useBotStore, type DeliverOutcome } from '@/store/botStore'
 import { useOutboxStore } from '@/store/outboxStore'
@@ -40,6 +41,13 @@ import {
   type RoomMessage,
   type RoomReference
 } from './model'
+import {
+  buildBranchConclusionMessage,
+  canBranchRoom,
+  createBranchedRoom,
+  normalizeRoomBranchOrigin,
+  type SendBranchConclusionResult
+} from './roomBranch'
 import {
   advanceRoomMemory,
   normalizeRoomMemory,
@@ -231,6 +239,7 @@ export const useRooms = create<RoomState>()(
                 const memory = r.memory !== undefined ? normalizeRoomMemory(r.memory) : undefined
                 const promptBudget = r.promptBudget !== undefined ? normalizeRoomPromptBudget(r.promptBudget) : undefined
                 const curation = r.curation !== undefined ? sanitizeCuration(r.curation) : undefined
+                const branchOrigin = r.branchOrigin !== undefined ? normalizeRoomBranchOrigin(r.branchOrigin) : undefined
                 return {
                   id: String(r.id),
                   title: typeof r.title === 'string' && r.title.trim() ? r.title : '协作讨论',
@@ -260,7 +269,8 @@ export const useRooms = create<RoomState>()(
                   finalId: typeof r.finalId === 'string' ? r.finalId : undefined,
                   createdAt: typeof r.createdAt === 'number' ? r.createdAt : undefined,
                   ...(memory ? { memory } : {}),
-                  ...(promptBudget ? { promptBudget } : {})
+                  ...(promptBudget ? { promptBudget } : {}),
+                  ...(branchOrigin ? { branchOrigin } : {})
                 }
               })
           : []
@@ -459,6 +469,36 @@ interface RoomRun {
 const pendingTurns = new Map<string, Promise<unknown>>()
 const runs = new Map<string, RoomRun>()
 
+export type RoomRunLifecyclePhase = 'queued' | 'connecting' | 'streaming' | 'waiting_tool' | 'retrying'
+
+export interface RoomRunLifecycleEvent {
+  type: 'start' | 'phase' | 'activity' | 'end'
+  roomId: string
+  phase?: RoomRunLifecyclePhase
+  botId?: string
+  /** Short non-sensitive status label (phase or tool name) — never prompt or message text. */
+  summary?: string
+}
+
+/** Only plain tool identifiers may surface in `list_active_runs[].lastSummary`, never arbitrary bot prose. */
+const SAFE_ROOM_TOOL_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/
+
+let roomRunObserver: ((event: RoomRunLifecycleEvent) => void) | undefined
+
+/** Observe local room-turn lifecycle transitions (used by the Dispatch MCP Active Runs bridge). */
+export function setRoomRunObserver(observer: ((event: RoomRunLifecycleEvent) => void) | undefined): void {
+  roomRunObserver = observer
+}
+
+function emitRoomRun(event: RoomRunLifecycleEvent): void {
+  if (!roomRunObserver) return
+  try {
+    roomRunObserver(event)
+  } catch {
+    /* observers must never break a room turn */
+  }
+}
+
 /** True while a room loop is active (used by scheduled prompts to avoid interrupting a turn). */
 export function isRoomRunning(id: string): boolean {
   return runs.has(id) || Boolean(useRooms.getState().speakers[id])
@@ -524,7 +564,7 @@ export function roomSlackDestination(room: CollabRoom): SlackDestination | undef
 
 export function isViewingRoom(id: string): boolean {
   const state = useBotStore.getState()
-  if (state.selectedBotId !== id || state.settingsOpen || state.canvasOpen || state.webSessionOpen) return false
+  if (state.selectedBotId !== id || state.settingsOpen || state.canvasOpen || state.liveRunsOpen || state.webSessionOpen) return false
   if (typeof document === 'undefined') return true
   if (document.visibilityState === 'hidden') return false
   if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false
@@ -617,6 +657,7 @@ export function stopRoom(id: string) {
   runs.delete(id)
   run?.controller.abort()
   run?.finish()
+  if (run) emitRoomRun({ type: 'end', roomId: id })
   void useOutboxStore.getState().pauseRoom(id, 'room-stopped').catch(() => undefined)
   useRooms.setState((s) => ({
     speakers: { ...s.speakers, [id]: undefined },
@@ -824,6 +865,56 @@ export function addRoom(title: string, ids: string[], mode: CollabRoom['mode'], 
   }
   useRooms.setState((s) => ({ rooms: [...s.rooms, room] }))
   return room
+}
+
+export function canBranchRoomById(roomId: string): boolean {
+  const state = useRooms.getState()
+  return canBranchRoom(state.rooms.find((r) => r.id === roomId), state)
+}
+
+/**
+ * Creates an independent local room branched from `messageId` in `roomId` (#272).
+ * Leaves the parent room untouched and never starts a turn in the new branch.
+ */
+export function branchRoom(
+  roomId: string,
+  messageId: string,
+  options: { title?: string } = {}
+): CollabRoom | undefined {
+  const state = useRooms.getState()
+  const parent = state.rooms.find((r) => r.id === roomId)
+  if (!parent || !canBranchRoom(parent, state)) return undefined
+  const title = options.title?.trim() || t('Branch of {room}', { room: parent.title })
+  const branched = createBranchedRoom(parent, messageId, { title })
+  if (!branched) return undefined
+  useRooms.setState((s) => ({ rooms: [...s.rooms, branched] }))
+  return branched
+}
+
+/** Resolves the live parent room for a branch, or `undefined` if unbranched or deleted. */
+export function getBranchParentRoom(room: CollabRoom | undefined): CollabRoom | undefined {
+  const parentId = room?.branchOrigin?.parentRoomId
+  if (!parentId) return undefined
+  return roomById(parentId)
+}
+
+/**
+ * Posts a user-confirmed assistant conclusion from a branched room back into its
+ * parent room as a user-attributed message. Appends to the transcript without
+ * triggering any bot turn in either room.
+ */
+export function sendBranchConclusionToParent(
+  branchRoomId: string,
+  messageId: string
+): SendBranchConclusionResult {
+  const branch = roomById(branchRoomId)
+  if (!branch?.branchOrigin?.parentRoomId) return { ok: false, reason: 'not-a-branch' }
+  const parent = roomById(branch.branchOrigin.parentRoomId)
+  if (!parent) return { ok: false, reason: 'parent-missing' }
+  const built = buildBranchConclusionMessage(branch, messageId)
+  if (!built.ok) return built
+  update(parent.id, (r) => advanceRoomMemory({ ...r, messages: [...r.messages, built.message] }))
+  return { ok: true, parentRoomId: parent.id, message: built.message }
 }
 
 export function removeMember(roomId: string, botId: string): { ok: boolean; error?: string } {
@@ -1156,6 +1247,7 @@ async function memberReply(
   const live = new Map<string, RoomIncomingReply>()
   const publishLiveReply = () => {
     const draft = collectRoomReply(live.values(), member, sessionId)
+    emitRoomRun({ type: 'activity', roomId: room.id, botId: member.botId })
     useRooms.setState((s) => ({ liveReplies: { ...s.liveReplies, [room.id]: live.size
       ? { id: postId, author: member.name, authorBotId: member.botId, ...draft }
       : undefined } }))
@@ -1395,6 +1487,7 @@ function createRoomRun(id: string, destination?: SlackDestination): RoomRun {
   const finished = new Promise<void>((resolve) => { finish = resolve })
   const run: RoomRun = { controller, finished, finish, slackDestination: destination }
   runs.set(id, run)
+  emitRoomRun({ type: 'start', roomId: id, phase: 'queued' })
   return run
 }
 
@@ -1418,6 +1511,13 @@ async function executeWorkspaceTool(
 ): Promise<{ result: RoomMessage; toolFailed: boolean }> {
   let resultText: string
   let toolFailed = false
+  emitRoomRun({
+    type: 'phase',
+    roomId: id,
+    phase: 'waiting_tool',
+    botId: member.botId,
+    summary: toolName && SAFE_ROOM_TOOL_NAME_RE.test(toolName) ? `Tool: ${toolName}` : 'Running tool'
+  })
   try {
     signal.throwIfAborted()
     if (parseError !== undefined) throw parseError
@@ -1548,6 +1648,7 @@ async function runRoomLoop(
       if (next.handoff) recordHandoff(id, next.handoff, member.botId)
       clearTurnSignal(id, member.botId)
       const pendingKey = JSON.stringify([id, turnLockKey(member)])
+      emitRoomRun({ type: 'phase', roomId: id, phase: 'connecting', botId: member.botId })
       useRooms.setState((s) => ({
         speakers: { ...s.speakers, [id]: member.name },
         turnProgress: { ...s.turnProgress, [id]: { turn: turn + 1, limit } }
@@ -1589,6 +1690,7 @@ async function runRoomLoop(
           }
           if (options.trackedBotId === member.botId) options.onTurnAccepted?.()
         }
+        emitRoomRun({ type: 'phase', roomId: id, phase: 'streaming', botId: currentMember.botId })
         pending = memberReply(
           active,
           currentMember,
@@ -1628,6 +1730,7 @@ async function runRoomLoop(
               failureKind: 'busy-offline'
             })
           }
+          emitRoomRun({ type: 'phase', roomId: id, phase: 'retrying', botId: member.botId })
           useRooms.setState((s) => ({
             speakers: clearRoomSpeaker(s, id, member.name),
             liveReplies: { ...s.liveReplies, [id]: undefined }
@@ -1801,6 +1904,7 @@ async function runRoomLoop(
     editDispatches(id, runId, (items) => finishRun(items, waiting ? 'waiting' : 'stopped'))
     if (runs.get(id) === run) {
       runs.delete(id)
+      emitRoomRun({ type: 'end', roomId: id })
       useRooms.setState((s) => ({
         speakers: { ...s.speakers, [id]: undefined },
         liveReplies: { ...s.liveReplies, [id]: undefined },
@@ -2009,6 +2113,7 @@ export async function submitBrief(
   } finally {
     if (runs.get(id) === run) {
       runs.delete(id)
+      emitRoomRun({ type: 'end', roomId: id })
       useRooms.setState((s) => ({
         speakers: { ...s.speakers, [id]: undefined },
         liveReplies: { ...s.liveReplies, [id]: undefined },

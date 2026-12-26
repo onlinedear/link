@@ -1,4 +1,4 @@
-import { usePromptStore } from '@/store/promptStore'
+import { LEGACY_PROMPT_BACKUP_KEY, LEGACY_PROMPT_STORAGE_KEY, usePromptStore } from '@/store/promptStore'
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Download, FolderPlus, RefreshCw, ShieldAlert, Sparkles, Trash2 } from 'lucide-react'
 import { listGrokAuthAccountIds } from '@adapters/grokbot/tokenStore'
@@ -32,7 +32,8 @@ const PURGED_VAULT_STORES = new Set([
   'credential-vault',
   'credential-bitwarden',
   'credential-policies',
-  'credential-audit'
+  'credential-audit',
+  'mini-apps'
 ])
 
 async function purgeCredentials() {
@@ -172,6 +173,14 @@ async function purgeCredentials() {
     }
     if (result.lockState !== 'unconfigured' || result.entries.length > 0 || result.bitwarden.configured) {
       throw new Error(t('Could not clear the security vault'))
+    }
+  })
+  await attempt(t('Mini apps'), async () => {
+    const dispatchMcp = bridge?.dispatchMcp
+    if (!dispatchMcp) return
+    const result = await dispatchMcp.request({ op: 'purgeMiniApps' })
+    if ((result.miniApps?.length ?? 0) > 0) {
+      throw new Error(t('Could not clear registered mini apps'))
     }
   })
   await attempt(t('Security vault'), clearVaultCredentials)
@@ -336,6 +345,22 @@ export function GeneralSettingsSection({
         clearWorkspacePersistence()
         if (localStorage.getItem('bothub-workspace-v1') !== null) {
           throw new Error(tr('Could not remove the saved workspace'))
+        }
+        await usePromptStore.getState().wipeAll()
+        if (
+          localStorage.getItem(LEGACY_PROMPT_STORAGE_KEY) !== null ||
+          localStorage.getItem(LEGACY_PROMPT_BACKUP_KEY) !== null ||
+          usePromptStore.getState().templates.length > 0
+        ) {
+          throw new Error(tr('Could not remove the saved prompt templates'))
+        }
+        const vault = getBridge()?.vault
+        if (vault?.status) {
+          const { stores } = await vault.status()
+          const promptStore = stores.find((store) => store.id === 'prompt-templates')
+          if (promptStore && (promptStore.entryCount > 0 || (promptStore.exists && promptStore.modeOctal === null))) {
+            throw new Error(tr('Could not remove the saved prompt templates'))
+          }
         }
       }
       onCleanupSuccess()
@@ -590,7 +615,7 @@ export function GeneralSettingsSection({
             <div>
               <p className="text-[13.5px] font-medium text-ink">{tr('Factory reset')}</p>
               <p className="text-[12px] text-ink-muted">
-                {tr('Delete local bots, accounts, chat history, collaboration rooms, and saved credentials.')}
+                {tr('Delete local bots, accounts, chat history, collaboration rooms, prompt templates, and saved credentials.')}
               </p>
             </div>
             <Button

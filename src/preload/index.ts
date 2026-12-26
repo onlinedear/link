@@ -5,7 +5,19 @@ import {
   type CredentialOpenWebSessionEvent
 } from '@shared/credentialVault'
 import { DISPLAY_LOCALE_CHANNEL, isDisplayLocale } from '@shared/displayLocale'
-import { DISPATCH_MCP_CHANNEL, DISPATCH_MCP_DECISIONS_CHANGED_CHANNEL } from '@shared/dispatchMcp'
+import {
+  DISPATCH_MCP_CHANNEL,
+  DISPATCH_MCP_DECISIONS_CHANGED_CHANNEL,
+  DISPATCH_MCP_RUN_EVENT_CHANNEL,
+  DISPATCH_MCP_RUNTIME_REQUEST_CHANNEL,
+  DISPATCH_MCP_RUNTIME_RESULT_CHANNEL,
+  DISPATCH_RUNS_CHANGED_CHANNEL,
+  DISPATCH_RUNS_LIST_CHANNEL,
+  DISPATCH_RUNS_STOP_CHANNEL,
+  type DesktopLiveRunsSnapshot,
+  type DispatchRendererRuntimeRequest,
+  type DispatchRendererRuntimeResponse
+} from '@shared/dispatchMcp'
 import {
   NOTIFICATIONS_CHANNEL,
   NOTIFICATIONS_CLICK_CHANNEL,
@@ -21,6 +33,12 @@ import {
   type OutboxStateView
 } from '@shared/outbox'
 import {
+  PROMPT_TEMPLATES_CHANNEL,
+  PROMPT_TEMPLATES_CHANGED_CHANNEL,
+  type PromptTemplatesRequest,
+  type PromptTemplatesStateView
+} from '@shared/promptTemplates'
+import {
   SCHEDULES_CHANNEL,
   SCHEDULES_CHANGED_CHANNEL,
   SCHEDULES_DISPATCH_CHANNEL,
@@ -32,6 +50,7 @@ import type { GeminiEvent } from '@shared/gemini'
 import type { QwenEvent } from '@shared/qwen'
 import type { DoubaoEvent } from '@shared/doubao'
 import { SETTINGS_MENU_CHANNEL } from '@shared/settingsMenu'
+import { TRANSCRIPT_EXPORT_CHANNEL } from '@shared/transcriptExport'
 import { SLACK_CHANNEL, SLACK_INBOUND, type SlackInbound } from '@shared/slack'
 import { WECOM_CHANNEL, WECOM_INBOUND, WECOM_STATE, type WecomInbound, type WecomState } from '@shared/wecom'
 import { WORKSPACE_CHANNEL } from '@shared/workspace'
@@ -83,6 +102,8 @@ import {
   type MobileRoomCreateCommand,
   type MobileRoomCreateResult,
   type MobileRoomSendCommand,
+  type MobileRoomSendConclusionCommand,
+  type MobileRoomSendConclusionResult,
   type MobileSendCommand,
   type MobileSendResult,
   type MobileSyncStateView
@@ -476,6 +497,35 @@ const bridge: BotHubBridge = {
       return () => ipcRenderer.removeListener(LINK_DEEP_LINK_CHANNELS.open, handler)
     }
   },
+  dispatchRuntime: {
+    pushRunEvent: (event) => ipcRenderer.send(DISPATCH_MCP_RUN_EVENT_CHANNEL, event),
+    onRequest: (listener) => {
+      const handler = (_event: unknown, requestId: string, request: DispatchRendererRuntimeRequest) => {
+        Promise.resolve()
+          .then(() => listener(request))
+          .catch((error: unknown): DispatchRendererRuntimeResponse => ({
+            op: request?.op ?? 'list_rooms',
+            ok: false,
+            error: 'unavailable',
+            message: error instanceof Error ? error.message : 'Desktop could not answer the dispatch request'
+          }))
+          .then((result) => {
+            ipcRenderer.send(DISPATCH_MCP_RUNTIME_RESULT_CHANNEL, requestId, result)
+          })
+      }
+      ipcRenderer.on(DISPATCH_MCP_RUNTIME_REQUEST_CHANNEL, handler)
+      return () => { ipcRenderer.removeListener(DISPATCH_MCP_RUNTIME_REQUEST_CHANNEL, handler) }
+    }
+  },
+  dispatchRuns: {
+    list: () => ipcRenderer.invoke(DISPATCH_RUNS_LIST_CHANNEL),
+    stop: (runId) => ipcRenderer.invoke(DISPATCH_RUNS_STOP_CHANNEL, runId),
+    onChanged: (listener) => {
+      const handler = (_event: unknown, snapshot: DesktopLiveRunsSnapshot) => listener(snapshot)
+      ipcRenderer.on(DISPATCH_RUNS_CHANGED_CHANNEL, handler)
+      return () => { ipcRenderer.removeListener(DISPATCH_RUNS_CHANGED_CHANNEL, handler) }
+    }
+  },
   peerSync: {
     getState: () => ipcRenderer.invoke(PEER_SYNC_CHANNELS.getState),
     start: () => ipcRenderer.invoke(PEER_SYNC_CHANNELS.start),
@@ -548,6 +598,14 @@ const bridge: BotHubBridge = {
       return () => { ipcRenderer.removeListener(OUTBOX_CHANGED_CHANNEL, handler) }
     }
   },
+  promptTemplates: {
+    request: (request: PromptTemplatesRequest) => ipcRenderer.invoke(PROMPT_TEMPLATES_CHANNEL, request),
+    onChanged: (listener) => {
+      const handler = (_event: unknown, state: PromptTemplatesStateView) => listener(state)
+      ipcRenderer.on(PROMPT_TEMPLATES_CHANGED_CHANNEL, handler)
+      return () => { ipcRenderer.removeListener(PROMPT_TEMPLATES_CHANGED_CHANNEL, handler) }
+    }
+  },
   schedules: {
     request: (request: SchedulesRequest) => ipcRenderer.invoke(SCHEDULES_CHANNEL, request),
     onChanged: (listener) => {
@@ -610,6 +668,24 @@ const bridge: BotHubBridge = {
       ipcRenderer.on(MOBILE_SYNC_CHANNELS.sendRoomCommand, handler)
       return () => ipcRenderer.removeListener(MOBILE_SYNC_CHANNELS.sendRoomCommand, handler)
     },
+    onSendConclusionCommand: (listener) => {
+      const handler = (_event: unknown, requestId: string, command: MobileRoomSendConclusionCommand) => {
+        let result: MobileRoomSendConclusionResult
+        try {
+          result = listener(command)
+        } catch {
+          result = {
+            ok: false,
+            status: 503,
+            code: 'unavailable',
+            message: 'Desktop could not send the conclusion'
+          }
+        }
+        ipcRenderer.send(MOBILE_SYNC_CHANNELS.sendConclusionCommandResult, requestId, result)
+      }
+      ipcRenderer.on(MOBILE_SYNC_CHANNELS.sendConclusionCommand, handler)
+      return () => ipcRenderer.removeListener(MOBILE_SYNC_CHANNELS.sendConclusionCommand, handler)
+    },
     onCreateRoomCommand: (listener) => {
       const handler = (_event: unknown, requestId: string, command: MobileRoomCreateCommand) => {
         let result: MobileRoomCreateResult
@@ -639,6 +715,23 @@ const bridge: BotHubBridge = {
       }
       ipcRenderer.on(MOBILE_SYNC_CHANNELS.decideDecisionCommand, handler)
       return () => ipcRenderer.removeListener(MOBILE_SYNC_CHANNELS.decideDecisionCommand, handler)
+    },
+    onExportTranscriptCommand: (listener) => {
+      const handler = (_event: unknown, requestId: string, command: import('@shared/mobileSync').MobileTranscriptExportCommand) => {
+        Promise.resolve()
+          .then(() => listener(command))
+          .catch((error: unknown): import('@shared/mobileSync').MobileTranscriptExportResult => ({
+            ok: false,
+            status: 503,
+            code: 'unavailable',
+            message: error instanceof Error ? error.message : 'Desktop could not export the transcript'
+          }))
+          .then((result) => {
+            ipcRenderer.send(MOBILE_SYNC_CHANNELS.exportTranscriptCommandResult, requestId, result)
+          })
+      }
+      ipcRenderer.on(MOBILE_SYNC_CHANNELS.exportTranscriptCommand, handler)
+      return () => ipcRenderer.removeListener(MOBILE_SYNC_CHANNELS.exportTranscriptCommand, handler)
     }
   },
   vault: {
@@ -648,6 +741,9 @@ const bridge: BotHubBridge = {
     deleteSecret: (key) => ipcRenderer.invoke(VAULT_CHANNELS.deleteSecret, key),
     clearAll: () => ipcRenderer.invoke(VAULT_CHANNELS.clearAll),
     hardenPermissions: () => ipcRenderer.invoke(VAULT_CHANNELS.hardenPermissions)
+  },
+  transcriptExport: {
+    save: (request) => ipcRenderer.invoke(TRANSCRIPT_EXPORT_CHANNEL, request)
   }
 }
 

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { app } from 'electron'
 import { DISPATCH_OPERATION_CATEGORIES, type DispatchAuditEntry } from '@shared/dispatchMcp'
+import { toWellFormedText } from '@shared/transcriptExport'
 import { readJsonFile, writeJsonAtomic } from '../jsonFile'
 
 export const DISPATCH_AUDIT_FILE = 'botark-dispatch-audit.json'
@@ -11,15 +12,18 @@ export const DISPATCH_AUDIT_SUMMARY_MAX_CHARS = 160
 const SECRET_KEY_SOURCE =
   '(?:password|passwd|pwd|secret|token|tunnel[_-]?token|cf[_-]?access[_-]?[a-z0-9_-]*|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?(?:token|id|key)|auth(?:[_-]?token|[_-]?key|orization)?|cookie|bearer|private[_-]?key|client[_-]?secret|otp|passcode|passkey|cvv|cvc|card[_-]?number)'
 
-const JSON_DOUBLE_KEY_SECRET_RE = new RegExp(`("${SECRET_KEY_SOURCE}"\\s*:\\s*)("[^"]*"|'[^']*'|[^,\\s}\\]]+)`, 'gi')
-const JSON_SINGLE_KEY_SECRET_RE = new RegExp(`('${SECRET_KEY_SOURCE}'\\s*:\\s*)("[^"]*"|'[^']*'|[^,\\s}\\]]+)`, 'gi')
-const KEY_VALUE_SECRET_RE = new RegExp(`(\\b${SECRET_KEY_SOURCE}\\b\\s*[:=]\\s*)("[^"]*"|'[^']*'|[^\\s,;&}\\]]+)`, 'gi')
+// `(?!\[REDACTED\])` keeps an earlier prefix-redacted value (e.g. `api_key=sk-...` -> `api_key=[REDACTED]`)
+// from being matched a second time and leaving a stray `]` behind.
+const JSON_DOUBLE_KEY_SECRET_RE = new RegExp(`("${SECRET_KEY_SOURCE}"\\s*:\\s*)(?!\\[REDACTED\\])("[^"]*"|'[^']*'|[^,\\s}\\]]+)`, 'gi')
+const JSON_SINGLE_KEY_SECRET_RE = new RegExp(`('${SECRET_KEY_SOURCE}'\\s*:\\s*)(?!\\[REDACTED\\])("[^"]*"|'[^']*'|[^,\\s}\\]]+)`, 'gi')
+const KEY_VALUE_SECRET_RE = new RegExp(`(\\b${SECRET_KEY_SOURCE}\\b\\s*[:=]\\s*)(?!\\[REDACTED\\])("[^"]*"|'[^']*'|[^\\s,;&}\\]]+)`, 'gi')
 
 const PREFIX_SECRET_PATTERNS: ReadonlyArray<RegExp> = [
   /\beyJ[A-Za-z0-9+/=_-]{6,}(?:\.[A-Za-z0-9_-]+){0,2}\b/g,
   /\b(?=[A-Za-z0-9._-]*[A-Z0-9_])[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{2,}\b/g,
   /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi,
-  /\b(?:sk|pk|rk|ak|xox[baprs]|ghp|gho|ghu|ghs|ghr|github_pat|glpat|hf|AIza)[-_][A-Za-z0-9_-]{8,}\b/g
+  /\b(?:sk|pk|rk|ak|xai|xox[baprs]|ghp|gho|ghu|ghs|ghr|github_pat|glpat|hf|AIza)[-_][A-Za-z0-9_-]{8,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g
 ]
 
 const STANDALONE_SECRET_PATTERNS: ReadonlyArray<RegExp> = [
@@ -33,8 +37,12 @@ function redactKeyValue(_match: string, prefix: string, value: string): string {
   return `${prefix}[REDACTED]`
 }
 
-export function redactDispatchSummary(raw: string, maxChars = DISPATCH_AUDIT_SUMMARY_MAX_CHARS): string {
-  let redacted = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+/**
+ * Apply the Dispatch secret-redaction patterns without collapsing whitespace, so
+ * multi-line untrusted text (e.g. room messages) keeps its line structure.
+ */
+export function redactDispatchSecrets(raw: string): string {
+  let redacted = raw
   for (const pattern of PREFIX_SECRET_PATTERNS) {
     redacted = redacted.replace(pattern, '[REDACTED]')
   }
@@ -44,8 +52,20 @@ export function redactDispatchSummary(raw: string, maxChars = DISPATCH_AUDIT_SUM
   for (const pattern of STANDALONE_SECRET_PATTERNS) {
     redacted = redacted.replace(pattern, '[REDACTED]')
   }
+  return redacted
+}
+
+export function redactDispatchSummary(raw: string, maxChars = DISPATCH_AUDIT_SUMMARY_MAX_CHARS): string {
+  const redacted = redactDispatchSecrets(
+    raw
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  )
   if (redacted.length <= maxChars) return redacted
-  return `${redacted.slice(0, maxChars)}…`
+  // Re-apply `toWellFormedText` after slicing so truncation never splits a surrogate pair.
+  return toWellFormedText(`${redacted.slice(0, maxChars)}…`)
 }
 
 export type DispatchAuditInput = Omit<DispatchAuditEntry, 'id' | 'timestampMs'>
@@ -83,7 +103,9 @@ function sanitizeStoredEntry(raw: unknown): DispatchAuditEntry | undefined {
     clientAddress: typeof raw['clientAddress'] === 'string' ? raw['clientAddress'].slice(0, 80) : '',
     tool: raw['tool'].slice(0, 80),
     category,
-    ...(typeof raw['target'] === 'string' && raw['target'] ? { target: raw['target'].slice(0, 256) } : {}),
+    ...(typeof raw['target'] === 'string' && raw['target']
+      ? { target: redactDispatchSummary(raw['target'], 256) }
+      : {}),
     ...(typeof raw['summary'] === 'string' && raw['summary']
       ? { summary: redactDispatchSummary(raw['summary']) }
       : {}),
@@ -143,7 +165,7 @@ export class DispatchAuditLog {
       clientAddress: input.clientAddress.slice(0, 80),
       tool: input.tool.slice(0, 80),
       category: input.category,
-      ...(input.target ? { target: input.target.slice(0, 256) } : {}),
+      ...(input.target ? { target: redactDispatchSummary(input.target, 256) } : {}),
       ...(input.summary ? { summary: redactDispatchSummary(input.summary) } : {}),
       decision: input.decision,
       outcome: input.outcome,

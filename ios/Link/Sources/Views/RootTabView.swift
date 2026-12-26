@@ -53,6 +53,24 @@ struct RootTabView: View {
         }
     }
 
+    private func openBotChat(_ botId: String) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            activeRoomId = nil
+            selectedTab = .chats
+            activeChatBotId = botId
+        }
+    }
+
+    private func openRoomChat(_ roomId: String) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            activeChatBotId = nil
+            selectedTab = .rooms
+            activeRoomId = roomId
+        }
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             ArkTheme.canvas.ignoresSafeArea()
@@ -92,8 +110,16 @@ struct RootTabView: View {
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                 activeRoomId = nil
                             }
+                        },
+                        onSelectRoom: { targetRoomId in
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                activeRoomId = targetRoomId
+                            }
                         }
                     )
+                    // Reset per-room @State (draft, sendError, showTasks, conclusion state) when
+                    // jumping between rooms (e.g. branch banner -> parent room).
+                    .id(roomId)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                 } else {
                     switch selectedTab {
@@ -104,12 +130,8 @@ struct RootTabView: View {
                             showAddPicker: $showAddPicker,
                             showSettings: $showSettings,
                             onPickPlatform: handlePickPlatform,
-                            onSelectBot: { botId in
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                                    activeChatBotId = botId
-                                }
-                            }
+                            onSelectBot: openBotChat,
+                            onSelectRoom: openRoomChat
                         )
                     case .rooms:
                         RoomsView(
@@ -119,7 +141,8 @@ struct RootTabView: View {
                                 withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                     activeRoomId = roomId
                                 }
-                            }
+                            },
+                            onSelectBot: openBotChat
                         )
                     case .approvals:
                         ApprovalsView(store: store)

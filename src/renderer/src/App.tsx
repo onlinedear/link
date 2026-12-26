@@ -17,6 +17,7 @@ import { TasksBoard } from '@/components/tasks/TasksBoard'
 import type { LinkDeepLinkAction } from '@shared/linkDeepLink'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { UpdateBanner } from '@/components/update/UpdateBanner'
+import { ToastHost } from '@/components/ui/ToastHost'
 import { openSettingsFromMenu, useGlobalShortcuts } from '@/lib/shortcuts'
 import { getBridge } from '@/lib/bridge'
 import { startMcpAutoStart } from '@/services/mcpAutoStart'
@@ -25,9 +26,12 @@ import { applySlackConnection } from '@/rooms/slackRooms'
 import { applyWecomConnection } from '@/rooms/wecomRooms'
 import { startAdapterBridge } from '@/services/adapterBridge'
 import { startDesktopNotifications } from '@/services/desktopNotifications'
+import { acquireDesktopLiveRunsSync } from '@/services/desktopLiveRunsSync'
+import { startDispatchRuntimeBridge } from '@/services/dispatchRuntimeBridge'
 import { startMobileSyncBridge } from '@/services/mobileSyncBridge'
 import { startSchedulesBridge } from '@/services/schedulesBridge'
 import { startOutboxBridge } from '@/services/outboxBridge'
+import { startPromptTemplatesBridge } from '@/services/promptTemplatesBridge'
 import { startTurnWatch } from '@/services/turnWatch'
 import { useBotStore } from '@/store/botStore'
 import { useOutboxStore } from '@/store/outboxStore'
@@ -46,6 +50,9 @@ const PeerRoomInspectorPanel = lazy(() =>
   import('@/components/peers/PeerRoomInspectorPanel').then(({ PeerRoomInspectorPanel }) => ({ default: PeerRoomInspectorPanel }))
 )
 const WorkspaceCanvas = lazy(() => import('@/components/canvas/WorkspaceCanvas').then(({ WorkspaceCanvas }) => ({ default: WorkspaceCanvas })))
+const LiveRunsOverviewPanel = lazy(() =>
+  import('@/components/workspace/LiveRunsOverviewPanel').then(({ LiveRunsOverviewPanel }) => ({ default: LiveRunsOverviewPanel }))
+)
 const AddBotDialog = lazy(() => import('@/components/add-bot/AddBotDialog').then(({ AddBotDialog }) => ({ default: AddBotDialog })))
 const OnboardingDialog = lazy(() =>
   import('@/components/onboarding/OnboardingGuide').then(({ OnboardingDialog }) => ({ default: OnboardingDialog }))
@@ -69,6 +76,7 @@ export default function App() {
   const settingsOpen = useBotStore((s) => s.settingsOpen)
   const canvasOpen = useBotStore((s) => s.canvasOpen)
   const taskBoardOpen = useTasks((s) => s.boardOpen)
+  const liveRunsOpen = useBotStore((s) => s.liveRunsOpen)
   const addBotOpen = useBotStore((s) => s.addBotOpen)
   const onboardingOpen = useBotStore((s) => s.onboardingOpen)
   const libraryOpen = usePromptStore((s) => s.libraryOpen)
@@ -87,6 +95,7 @@ export default function App() {
     (s) =>
       !s.settingsOpen &&
       !s.canvasOpen &&
+      !s.liveRunsOpen &&
       s.infoPanelOpen &&
       (s.bots.some((b) => b.id === s.selectedBotId) || Boolean(activeRoom) || peerRoomSelected)
   )
@@ -96,8 +105,11 @@ export default function App() {
     const stop = startAdapterBridge()
     const stopNotifications = startDesktopNotifications()
     const stopMobileSync = startMobileSyncBridge()
+    const stopDispatchRuntime = startDispatchRuntimeBridge()
+    const stopLiveRunsSync = acquireDesktopLiveRunsSync()
     const stopSchedules = startSchedulesBridge()
     const stopOutbox = startOutboxBridge()
+    const stopPromptTemplates = startPromptTemplatesBridge()
     const stopWatch = startTurnWatch()
     // After reload the zustand status may still say online, but adapters have
     // no live session — reconnect Muse/Grok/Hark so send does not fail.
@@ -207,7 +219,10 @@ export default function App() {
     return () => {
       stopWatch()
       stopOutbox()
+      stopPromptTemplates()
       stopSchedules()
+      stopLiveRunsSync()
+      stopDispatchRuntime()
       stopMobileSync()
       stopNotifications()
       stop()
@@ -330,13 +345,18 @@ export default function App() {
     <>
       <div className="relative isolate h-full">
         <UpdateBanner />
+        <ToastHost />
         <AppShell
           asideOpen={infoOpen}
           sidebar={<Sidebar onAddBot={() => setAddBotOpen(true)} />}
           main={
-            <ErrorBoundary surface={settingsOpen ? desktopCopy("管理控制台", "Management Console") : desktopCopy("对话区", "Conversation")} resetKey={settingsOpen ? 'settings' : canvasOpen ? 'canvas' : selectedPeerRoomId ? `peer-room:${selectedPeerRoomId}` : selectedPeerId ?? selectedBotId}>
+            <ErrorBoundary surface={settingsOpen ? desktopCopy("管理控制台", "Management Console") : liveRunsOpen ? desktopCopy("实时运行", "Live runs") : desktopCopy("对话区", "Conversation")} resetKey={settingsOpen ? 'settings' : liveRunsOpen ? 'live-runs' : canvasOpen ? 'canvas' : selectedPeerRoomId ? `peer-room:${selectedPeerRoomId}` : selectedPeerId ?? selectedBotId}>
               <Suspense fallback={null}>
-                {settingsOpen ? <SettingsView /> : taskBoardOpen && !canvasOpen ? (
+                {settingsOpen ? <SettingsView /> : liveRunsOpen ? (
+                  <ErrorBoundary surface={desktopCopy("实时运行", "Live runs")} resetKey="live-runs">
+                    <LiveRunsOverviewPanel />
+                  </ErrorBoundary>
+                ) : taskBoardOpen && !canvasOpen ? (
                   <ErrorBoundary surface={desktopCopy("任务看板", "Task board")} resetKey="tasks">
                     <TasksBoard />
                   </ErrorBoundary>

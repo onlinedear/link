@@ -1,5 +1,6 @@
 import type { TurnUsage } from './turnUsage'
 import type { HermesApprovalView, MuseMediaPartView, MuseToolCallView } from './ipc'
+import type { TranscriptExportFormat } from './transcriptExport'
 
 export type MobilePlatformId =
   | 'meta-muse'
@@ -14,7 +15,80 @@ export type MobilePlatformId =
   | 'kiro'
   | 'claude-code'
   | 'openclaw'
+  | 'qwen'
+  | 'doubao'
+  | 'today'
+  | 'rooter'
+  | 'gemini'
+  | 'gemini-web'
 export type MobileConnectionStatus = 'online' | 'busy' | 'attention' | 'offline' | 'error'
+
+/**
+ * Platform IDs decoded by every shipped v1 companion build (closed enum).
+ * `'orca'` requires `orca-platform-v1`; the five extended platforms require
+ * `extended-platforms-v1`.
+ */
+export const MOBILE_LEGACY_PLATFORM_IDS = [
+  'meta-muse',
+  'grok',
+  'hark',
+  'dot',
+  'hermes',
+  'antigravity',
+  'cue',
+  'ds-bot'
+] as const satisfies readonly MobilePlatformId[]
+
+export const MOBILE_EXTENDED_PLATFORM_IDS = [
+  'qwen',
+  'doubao',
+  'today',
+  'gemini',
+  'gemini-web'
+] as const satisfies readonly MobilePlatformId[]
+
+export const ACP_MOBILE_PLATFORM_IDS = ['kiro', 'claude-code'] as const satisfies readonly MobilePlatformId[]
+
+export const MOBILE_ALL_PLATFORM_IDS = [
+  ...MOBILE_LEGACY_PLATFORM_IDS,
+  'orca',
+  ...MOBILE_EXTENDED_PLATFORM_IDS,
+  ...ACP_MOBILE_PLATFORM_IDS,
+  'openclaw'
+] as const satisfies readonly MobilePlatformId[]
+
+const LEGACY_PLATFORM_SET: ReadonlySet<MobilePlatformId> = new Set(MOBILE_LEGACY_PLATFORM_IDS)
+
+/** Platforms a client may safely decode in closed-enum fields, given its advertised capabilities. */
+export interface MobilePlatformCaps {
+  supportsOrcaPlatform?: boolean
+  supportsExtendedPlatforms?: boolean
+  supportsAcpPlatform?: boolean
+  supportsOpenClawPlatform?: boolean
+}
+
+export function mobilePlatformsForCapabilities(capabilities: MobilePlatformCaps): ReadonlySet<MobilePlatformId> {
+  const allowed = new Set<MobilePlatformId>(MOBILE_LEGACY_PLATFORM_IDS)
+  if (capabilities.supportsOrcaPlatform) allowed.add('orca')
+  if (capabilities.supportsExtendedPlatforms) for (const id of MOBILE_EXTENDED_PLATFORM_IDS) allowed.add(id)
+  if (capabilities.supportsAcpPlatform) for (const id of ACP_MOBILE_PLATFORM_IDS) allowed.add(id)
+  if (capabilities.supportsOpenClawPlatform) allowed.add('openclaw')
+  return allowed
+}
+
+export function hiddenMobilePlatforms(caps: MobilePlatformCaps): ReadonlySet<MobilePlatformId> {
+  const allowed = mobilePlatformsForCapabilities(caps)
+  return new Set(MOBILE_ALL_PLATFORM_IDS.filter((id) => !allowed.has(id)))
+}
+
+export function stripPlatformsFromMobileSnapshot(
+  snapshot: MobileWorkspaceSnapshot,
+  hidden: ReadonlySet<MobilePlatformId>
+): MobileWorkspaceSnapshot {
+  if (hidden.size === 0) return snapshot
+  const allowed = new Set(MOBILE_ALL_PLATFORM_IDS.filter((id) => !hidden.has(id)))
+  return stripUnsupportedPlatformsFromMobileSnapshot(snapshot, allowed)
+}
 
 export const MOBILE_SYNC_CHANNELS = {
   getState: 'bothub:mobile-sync:get-state',
@@ -36,7 +110,11 @@ export const MOBILE_SYNC_CHANNELS = {
   createRoomCommand: 'bothub:mobile-sync:create-room-command',
   createRoomCommandResult: 'bothub:mobile-sync:create-room-command-result',
   decideDecisionCommand: 'bothub:mobile-sync:decide-decision-command',
-  decideDecisionCommandResult: 'bothub:mobile-sync:decide-decision-command-result'
+  decideDecisionCommandResult: 'bothub:mobile-sync:decide-decision-command-result',
+  sendConclusionCommand: 'bothub:mobile-sync:send-conclusion-command',
+  sendConclusionCommandResult: 'bothub:mobile-sync:send-conclusion-command-result',
+  exportTranscriptCommand: 'bothub:mobile-sync:export-transcript-command',
+  exportTranscriptCommandResult: 'bothub:mobile-sync:export-transcript-command-result'
 } as const
 
 export interface MobileSyncedAccount {
@@ -88,15 +166,25 @@ export interface MobileSyncedRoomMember {
   botId: string
   name: string
   /**
-   * Omitted for platforms companion clients do not decode: gemini and gemini-web
-   * always, and orca for clients that have not advertised `orca-platform-v1`
-   * (the server strips it from their snapshots; see `stripOrcaFromMobileSnapshot`).
+   * Omitted for platforms this client cannot decode: `'orca'` without
+   * `orca-platform-v1`, and `qwen`/`doubao`/`today`/`gemini`/`gemini-web`
+   * without `extended-platforms-v1` (the server strips them per client; see
+   * `stripUnsupportedPlatformsFromMobileSnapshot`). The member itself stays.
    */
   platformId?: MobilePlatformId
   role: 'coordinator' | 'member'
   state: 'working' | 'waiting' | 'done' | 'failed' | 'idle'
   detail?: string
 }
+
+/** Text file / reference attached to a room brief or message (#254). */
+export interface MobileSyncedRoomReference {
+  label: string
+  text: string
+}
+
+export const MOBILE_ROOM_REFERENCE_MAX_ITEMS = 12
+export const MOBILE_ROOM_REFERENCE_MAX_CHARS = 2_000
 
 export interface MobileSyncedRoomMessage {
   id: string
@@ -109,6 +197,8 @@ export interface MobileSyncedRoomMessage {
   handoffBotIds?: string[]
   media?: MuseMediaPartView[]
   turnUsage?: TurnUsage
+  /** Bounded text attachments (at most 12 items, 2,000 chars each). Legacy clients ignore this key. */
+  references?: MobileSyncedRoomReference[]
 }
 
 export interface MobileSyncedRoomTask {
@@ -130,16 +220,18 @@ export interface MobileSyncedRoomTaskCounts {
 }
 
 /**
- * Optional bounded per-room local memory mirrored into workspace snapshots so
- * companion clients retain earlier decisions and artifact references beyond
- * the 60-message mobile transcript tail. Legacy clients ignore unknown keys.
+ * Compact per-room local memory mirrored to clients that advertise
+ * `room-memory-v1`: decisions, artifact references, and pinned notes beyond the
+ * 60-message mobile transcript tail. Verbose `digest` / `archivedDecisions`
+ * are omitted on the wire to keep snapshots small; clients without
+ * `room-memory-v1` receive neither `memory` nor `promptBudget`.
  */
 export interface MobileSyncedRoomMemory {
   coveredCount: number
   foldedCount: number
   decisions: string[]
   artifacts: string[]
-  digest: string[]
+  digest?: string[]
   archivedDecisions?: string[]
   notes?: string
   updatedAtMs: number
@@ -151,6 +243,15 @@ export interface MobileSyncedRoomPromptBudget {
   memoryMaxChars?: number
   recentWindow?: number
   maxMessageChars?: number
+}
+
+/** Parent-room link for a room branched from another local room (#272/#299). */
+export interface MobileSyncedRoomBranchOrigin {
+  parentRoomId: string
+  parentMessageId: string
+  /** Live parent title when the parent still exists, else the title captured at branch time. */
+  parentRoomTitle?: string
+  branchedAt: number
 }
 
 export interface MobileSyncedRoom {
@@ -173,6 +274,7 @@ export interface MobileSyncedRoom {
   liveReply?: MobileSyncedRoomMessage
   memory?: MobileSyncedRoomMemory
   promptBudget?: MobileSyncedRoomPromptBudget
+  branchOrigin?: MobileSyncedRoomBranchOrigin
   updatedAtMs: number
 }
 
@@ -226,6 +328,20 @@ export interface MobileSyncedDecisionOption {
   serviceName?: string
 }
 
+export const MOBILE_DECISION_MINI_APP_CODE_PREVIEW_MAX_CHARS = 4_096
+
+/** Read-only mini app review metadata carried on internal mini-app approval decisions (#301). */
+export interface MobileSyncedDecisionMiniApp {
+  appId: string
+  name: string
+  description: string
+  digest: string
+  isUpdate: boolean
+  permissions: string[]
+  /** Leading source preview, capped at `MOBILE_DECISION_MINI_APP_CODE_PREVIEW_MAX_CHARS`. */
+  codePreview?: string
+}
+
 export interface MobileSyncedDecision {
   id: string
   source: MobileDecisionSource
@@ -242,6 +358,41 @@ export interface MobileSyncedDecision {
   resolvedOptionId?: string
   options: MobileSyncedDecisionOption[]
   secretInput?: MobileDecisionSecretInput
+  /** Token label or peer display name for internal approvals (optional; legacy clients ignore). */
+  callerLabel?: string
+  /** Stable source badge for internal approvals: 'Dispatch MCP' | 'Password Vault' | 'Mini App' | 'Peer Sync'. */
+  sourceName?: string
+  miniApp?: MobileSyncedDecisionMiniApp
+}
+
+export const MOBILE_LIVE_RUNS_MAX_ENTRIES = 64
+export const MOBILE_LIVE_RUN_SUMMARY_MAX_CHARS = 120
+
+/**
+ * Wire view of an in-flight bot request or room turn (`live-runs-v1`), projected from the
+ * main-process `ActiveRunsRegistry`. Internal correlation ids (`accountId`, `agentId`,
+ * `sessionId`, owner ids) never appear; `lastSummary` is a sanitized short phase/tool label.
+ */
+export interface MobileSyncedLiveRun {
+  runId: string
+  kind: 'bot' | 'room'
+  botId?: string
+  botName: string
+  /**
+   * Omitted when the platform is not allowed for this client (see
+   * `stripUnsupportedPlatformsFromMobileSnapshot`) or is not a mobile platform id. The run stays.
+   */
+  platformId?: MobilePlatformId
+  roomId?: string
+  roomTitle?: string
+  phase: 'queued' | 'connecting' | 'streaming' | 'waiting_tool' | 'waiting_approval' | 'retrying'
+  /** Epoch ms. */
+  startedAt: number
+  /** Epoch ms. */
+  lastActivityAt: number
+  stuck: boolean
+  /** Sanitized, at most `MOBILE_LIVE_RUN_SUMMARY_MAX_CHARS` chars; never prompts, message bodies, or secrets. */
+  lastSummary?: string
 }
 
 /**
@@ -281,6 +432,8 @@ export interface MobileWorkspaceSnapshot {
   decisions?: MobileSyncedDecision[]
   /** Task board (desktop task worktrees). Older clients ignore it. */
   tasks?: MobileSyncedTask[]
+  /** Sent only to clients that advertise `live-runs-v1`; capped at `MOBILE_LIVE_RUNS_MAX_ENTRIES`. */
+  activeRuns?: MobileSyncedLiveRun[]
 }
 
 // Optional metadata used only on the existing desktop snapshot IPC channel.
@@ -342,6 +495,31 @@ export const MOBILE_SYNC_DECISIONS_CAPABILITY = 'decisions-v1' as const
  * Clients without this capability receive a safe desktop-only notice + Cancel.
  */
 export const MOBILE_SYNC_SECRET_INPUT_CAPABILITY = 'secret-input-v1' as const
+
+/**
+ * Companion clients advertise this (pair body / `?caps=` / `X-Botark-Capabilities`
+ * / WS `hello`) once their platform enum decodes `'qwen'`, `'doubao'`, `'today'`,
+ * `'gemini'`, and `'gemini-web'`. Clients without it receive snapshots with those
+ * platforms stripped (`stripUnsupportedPlatformsFromMobileSnapshot`), never
+ * receive snapshot patches, and never receive live events for those platforms.
+ */
+export const MOBILE_SYNC_EXTENDED_PLATFORMS_CAPABILITY = 'extended-platforms-v1' as const
+
+/**
+ * Companion clients advertise this once they render `MobileSyncedRoom.memory`
+ * (compact form) and `MobileSyncedRoom.promptBudget`. Clients without it receive
+ * rooms with both fields omitted so full snapshots do not carry unrendered
+ * memory blobs.
+ */
+export const MOBILE_SYNC_ROOM_MEMORY_CAPABILITY = 'room-memory-v1' as const
+
+/**
+ * Companion clients advertise this (pair body / `?caps=` / `X-Botark-Capabilities`
+ * / WS `hello`) once they render `MobileWorkspaceSnapshot.activeRuns` and call
+ * `POST /api/mobile/v1/live-runs/:runId/stop`. Clients without it never receive the
+ * `activeRuns` key in snapshots or patches, keeping legacy payloads byte-identical.
+ */
+export const MOBILE_SYNC_LIVE_RUNS_CAPABILITY = 'live-runs-v1' as const
 
 export function serverCapabilitiesForMobileClient(capabilities: {
   supportsRoomCreate?: boolean
@@ -420,20 +598,30 @@ export function stripDecisionsFromMobileSnapshot(
     messages: snapshot.messages,
     approvals,
     ...(snapshot.rooms !== undefined ? { rooms: snapshot.rooms } : {}),
-    ...(snapshot.tasks !== undefined ? { tasks: snapshot.tasks } : {})
+    ...(snapshot.tasks !== undefined ? { tasks: snapshot.tasks } : {}),
+    ...(snapshot.activeRuns !== undefined ? { activeRuns: snapshot.activeRuns } : {})
   }
 }
 
-/** A decision that belongs to a withheld platform (by its account, its bot, or its own platform id). */
-function isHiddenDecision(
+
+/**
+ * True when a decision must be hidden from a client limited to `allowedPlatforms`.
+ * The `platformId` check applies to internal sources too (e.g. a `stop_run`
+ * approval targeting a Qwen-coordinated room carries `platformId: 'qwen'` with
+ * no accountId/botId), so legacy clients never see or act on platforms hidden
+ * from them. Internal sources that are platform-neutral emit legacy platforms
+ * (`'grok'` for Mini App / Peer Sync / Dispatch, `'hermes'` fallback for Vault,
+ * `'ds-bot'` for DS Bot secrets) and therefore stay visible to every client.
+ */
+export function isDecisionForUnsupportedPlatform(
   decision: MobileSyncedDecision,
-  hiddenBotIds: ReadonlySet<string>,
-  hiddenAccountIds: ReadonlySet<string>,
-  isHidden: (platformId: MobilePlatformId | undefined) => boolean
+  disallowedBotIds: ReadonlySet<string>,
+  disallowedAccountIds: ReadonlySet<string>,
+  allowedPlatforms: ReadonlySet<MobilePlatformId>
 ): boolean {
-  if (hiddenAccountIds.has(decision.accountId)) return true
-  if (decision.botId && hiddenBotIds.has(decision.botId)) return true
-  return decision.source !== 'internal' && isHidden(decision.platformId)
+  if (decision.accountId && disallowedAccountIds.has(decision.accountId)) return true
+  if (decision.botId && disallowedBotIds.has(decision.botId)) return true
+  return !allowedPlatforms.has(decision.platformId)
 }
 
 export const MOBILE_ROOM_MIN_MEMBERS = 2
@@ -445,90 +633,76 @@ export const MOBILE_ROOM_TITLE_MAX_CHARS = 120
 export const MOBILE_ROOM_GOAL_MAX_CHARS = 8_000
 
 /**
- * Platforms a companion client may only receive after advertising a
- * capability: its PlatformId enum is closed, so an unknown platform would make
- * the whole snapshot fail to decode.
+ * Returns a snapshot containing only platforms in `allowedPlatforms`: bots and
+ * accounts on other platforms are dropped, messages/approvals belonging to them
+ * are dropped, a selected disallowed bot becomes `null`, disallowed non-internal
+ * decisions are dropped, room members and active runs lose a disallowed
+ * `platformId` (the member / run itself stays). Pure; returns the input unchanged
+ * (same reference) when every platform is allowed, and otherwise reuses untouched
+ * sections, message tails, rooms, and runs by reference.
  */
-export const ACP_MOBILE_PLATFORM_IDS: readonly MobilePlatformId[] = ['kiro', 'claude-code']
-
-/**
- * Platform capabilities a client advertised. `supportsOpenClawPlatform` is
- * optional so call sites that predate it read as "not supported".
- */
-export interface MobilePlatformCaps {
-  supportsOrcaPlatform: boolean
-  supportsAcpPlatform: boolean
-  supportsOpenClawPlatform?: boolean
-}
-
-/** Platforms to withhold from a client, given the capabilities it advertised. */
-export function hiddenMobilePlatforms(caps: MobilePlatformCaps): ReadonlySet<MobilePlatformId> {
-  const hidden = new Set<MobilePlatformId>()
-  if (!caps.supportsOrcaPlatform) hidden.add('orca')
-  if (!caps.supportsAcpPlatform) for (const id of ACP_MOBILE_PLATFORM_IDS) hidden.add(id)
-  if (!caps.supportsOpenClawPlatform) hidden.add('openclaw')
-  return hidden
-}
-
-/**
- * Returns a snapshot with every entry of the `hidden` platforms removed:
- * their bots and accounts are dropped, messages/approvals belonging to them
- * are dropped, a selected hidden bot becomes `null`, and room members lose
- * their `platformId` (the member itself stays). Pure; returns the input
- * unchanged (same reference) when nothing matches, and otherwise reuses
- * untouched sections/message tails/rooms by reference.
- */
-export function stripPlatformsFromMobileSnapshot(
+export function stripUnsupportedPlatformsFromMobileSnapshot(
   snapshot: MobileWorkspaceSnapshot,
-  hidden: ReadonlySet<MobilePlatformId>
+  allowedPlatforms: ReadonlySet<MobilePlatformId>
 ): MobileWorkspaceSnapshot {
-  if (hidden.size === 0) return snapshot
-  const isHidden = (platformId: MobilePlatformId | undefined) =>
-    platformId !== undefined && hidden.has(platformId)
-  const hiddenBotIds = new Set<string>()
+  const disallowedBotIds = new Set<string>()
   for (const bot of snapshot.bots) {
-    if (isHidden(bot.platformId)) hiddenBotIds.add(bot.id)
+    if (!allowedPlatforms.has(bot.platformId)) disallowedBotIds.add(bot.id)
   }
-  const hiddenAccountIds = new Set<string>()
+  const disallowedAccountIds = new Set<string>()
   for (const account of Object.values(snapshot.accounts)) {
-    if (isHidden(account.platformId)) hiddenAccountIds.add(account.id)
+    if (!allowedPlatforms.has(account.platformId)) disallowedAccountIds.add(account.id)
   }
-  const hasHiddenRoomMember = (snapshot.rooms ?? []).some((room) =>
-    room.members.some((member) => isHidden(member.platformId))
+  const hasDisallowedRoomMember = (snapshot.rooms ?? []).some((room) =>
+    room.members.some((member) => member.platformId !== undefined && !allowedPlatforms.has(member.platformId))
   )
-  const hasHiddenDecision = (snapshot.decisions ?? []).some((decision) =>
-    isHiddenDecision(decision, hiddenBotIds, hiddenAccountIds, isHidden)
+  const hasDisallowedDecision = (snapshot.decisions ?? []).some((decision) =>
+    isDecisionForUnsupportedPlatform(decision, disallowedBotIds, disallowedAccountIds, allowedPlatforms)
   )
-  const hasHiddenTask = (snapshot.tasks ?? []).some((task) => hiddenBotIds.has(task.botId) || isHidden(task.platformId))
-  if (hiddenBotIds.size === 0 && hiddenAccountIds.size === 0 && !hasHiddenRoomMember && !hasHiddenDecision && !hasHiddenTask) {
+  const hasDisallowedActiveRun = (snapshot.activeRuns ?? []).some(
+    (run) => run.platformId !== undefined && !allowedPlatforms.has(run.platformId)
+  )
+  const hasDisallowedTask = (snapshot.tasks ?? []).some(
+    (task) => disallowedBotIds.has(task.botId) || !allowedPlatforms.has(task.platformId)
+  )
+  if (
+    disallowedBotIds.size === 0 &&
+    disallowedAccountIds.size === 0 &&
+    !hasDisallowedRoomMember &&
+    !hasDisallowedDecision &&
+    !hasDisallowedActiveRun &&
+    !hasDisallowedTask
+  ) {
     return snapshot
   }
 
   const accounts: Record<string, MobileSyncedAccount> = {}
   for (const [id, account] of Object.entries(snapshot.accounts)) {
-    if (!hiddenAccountIds.has(id)) accounts[id] = account
+    if (!disallowedAccountIds.has(id)) accounts[id] = account
   }
 
   const messages: Record<string, MobileSyncedMessage[]> = {}
   for (const [botId, list] of Object.entries(snapshot.messages)) {
-    if (!hiddenBotIds.has(botId)) messages[botId] = list
+    if (!disallowedBotIds.has(botId)) messages[botId] = list
   }
 
   let approvals = snapshot.approvals
-  if (Object.keys(approvals).some((accountId) => hiddenAccountIds.has(accountId))) {
+  if (Object.keys(approvals).some((accountId) => disallowedAccountIds.has(accountId))) {
     approvals = Object.fromEntries(
-      Object.entries(approvals).filter(([accountId]) => !hiddenAccountIds.has(accountId))
+      Object.entries(approvals).filter(([accountId]) => !disallowedAccountIds.has(accountId))
     )
   }
 
   let rooms = snapshot.rooms
-  if (rooms && hasHiddenRoomMember) {
+  if (rooms && hasDisallowedRoomMember) {
     rooms = rooms.map((room) => {
-      if (!room.members.some((member) => isHidden(member.platformId))) return room
+      if (!room.members.some((member) => member.platformId !== undefined && !allowedPlatforms.has(member.platformId))) {
+        return room
+      }
       return {
         ...room,
         members: room.members.map((member) => {
-          if (!isHidden(member.platformId)) return member
+          if (member.platformId === undefined || allowedPlatforms.has(member.platformId)) return member
           const { platformId: _omitted, ...rest } = member
           return rest
         })
@@ -537,35 +711,85 @@ export function stripPlatformsFromMobileSnapshot(
   }
 
   const decisions = snapshot.decisions
-    ? snapshot.decisions.filter((decision) => !isHiddenDecision(decision, hiddenBotIds, hiddenAccountIds, isHidden))
+    ? snapshot.decisions.filter(
+        (decision) => !isDecisionForUnsupportedPlatform(decision, disallowedBotIds, disallowedAccountIds, allowedPlatforms)
+      )
     : undefined
+
+  let activeRuns = snapshot.activeRuns
+  if (activeRuns && hasDisallowedActiveRun) {
+    activeRuns = activeRuns.map((run) => {
+      if (run.platformId === undefined || allowedPlatforms.has(run.platformId)) return run
+      const { platformId: _omitted, ...rest } = run
+      return rest
+    })
+  }
 
   return {
     version: 1,
     updatedAtMs: snapshot.updatedAtMs,
     hostName: snapshot.hostName,
     selectedBotId:
-      snapshot.selectedBotId && hiddenBotIds.has(snapshot.selectedBotId)
+      snapshot.selectedBotId && disallowedBotIds.has(snapshot.selectedBotId)
         ? null
         : snapshot.selectedBotId,
     groups: snapshot.groups,
-    bots: snapshot.bots.filter((bot) => !hiddenBotIds.has(bot.id)),
+    bots: snapshot.bots.filter((bot) => !disallowedBotIds.has(bot.id)),
     accounts,
     messages,
     approvals,
     ...(rooms !== undefined ? { rooms } : {}),
     ...(decisions !== undefined ? { decisions } : {}),
     ...(snapshot.tasks !== undefined
-      ? { tasks: snapshot.tasks.filter((task) => !hiddenBotIds.has(task.botId) && !isHidden(task.platformId)) }
-      : {})
+      ? { tasks: snapshot.tasks.filter((task) => !disallowedBotIds.has(task.botId) && allowedPlatforms.has(task.platformId)) }
+      : {}),
+    ...(activeRuns !== undefined ? { activeRuns } : {})
   }
 }
 
-/** Orca-only form, for clients that advertise nothing (offline bundles, older builds). */
+/**
+ * Returns a snapshot with every Orca entry removed, for companion clients
+ * that have not advertised `MOBILE_SYNC_ORCA_PLATFORM_CAPABILITY` (or
+ * `MOBILE_SYNC_EXTENDED_PLATFORMS_CAPABILITY`).
+ */
 export function stripOrcaFromMobileSnapshot(
   snapshot: MobileWorkspaceSnapshot
 ): MobileWorkspaceSnapshot {
-  return stripPlatformsFromMobileSnapshot(snapshot, new Set<MobilePlatformId>(['orca']))
+  return stripUnsupportedPlatformsFromMobileSnapshot(snapshot, LEGACY_PLATFORM_SET)
+}
+
+function stripRoomMemoryFields(room: MobileSyncedRoom): MobileSyncedRoom {
+  if (room.memory === undefined && room.promptBudget === undefined) return room
+  const { memory: _memory, promptBudget: _promptBudget, ...rest } = room
+  return rest
+}
+
+/**
+ * Returns a snapshot without per-room `memory` and `promptBudget`, for clients
+ * that have not advertised `MOBILE_SYNC_ROOM_MEMORY_CAPABILITY`. Preserves
+ * canonical key order on rewritten rooms and reuses untouched rooms by reference.
+ */
+export function stripRoomMemoryFromMobileSnapshot(
+  snapshot: MobileWorkspaceSnapshot
+): MobileWorkspaceSnapshot {
+  const rooms = snapshot.rooms
+  if (!rooms || !rooms.some((room) => room.memory !== undefined || room.promptBudget !== undefined)) {
+    return snapshot
+  }
+  return { ...snapshot, rooms: rooms.map(stripRoomMemoryFields) }
+}
+
+/**
+ * Returns a snapshot without `activeRuns`, for clients that have not advertised
+ * `MOBILE_SYNC_LIVE_RUNS_CAPABILITY`. Preserves canonical key order and returns the
+ * input unchanged (same reference) when `activeRuns` is absent.
+ */
+export function stripLiveRunsFromMobileSnapshot(
+  snapshot: MobileWorkspaceSnapshot
+): MobileWorkspaceSnapshot {
+  if (snapshot.activeRuns === undefined) return snapshot
+  const { activeRuns: _activeRuns, ...rest } = snapshot
+  return rest
 }
 
 export type MobileSyncedRoomPatch =
@@ -592,6 +816,7 @@ export interface MobileWorkspaceSnapshotPatch {
   }
   decisions?: MobileSyncedDecision[]
   tasks?: MobileSyncedTask[]
+  activeRuns?: MobileSyncedLiveRun[]
 }
 
 /** Strips `decisions-v1` fields from a patch while keeping revision continuity for legacy patch clients. */
@@ -612,7 +837,8 @@ export function stripDecisionsFromMobileSnapshotPatch(
     ...(approvals !== undefined ? { approvals } : {}),
     ...(patch.messages !== undefined ? { messages: patch.messages } : {}),
     ...(patch.rooms !== undefined ? { rooms: patch.rooms } : {}),
-    ...(patch.tasks !== undefined ? { tasks: patch.tasks } : {})
+    ...(patch.tasks !== undefined ? { tasks: patch.tasks } : {}),
+    ...(patch.activeRuns !== undefined ? { activeRuns: patch.activeRuns } : {})
   }
 }
 
@@ -657,7 +883,44 @@ export function stripSecretInputFromMobileSnapshotPatch(
   return { ...patch, decisions }
 }
 
-const OPTIONAL_ROOM_KEYS = ['pinned', 'coordinatorId', 'speaker', 'turn', 'error', 'liveReply', 'memory', 'promptBudget'] as const
+/**
+ * Strips per-room `memory` / `promptBudget` from room upserts for patch clients
+ * that have not advertised `MOBILE_SYNC_ROOM_MEMORY_CAPABILITY`. An upsert whose
+ * only change was memory becomes a harmless `{ id }` no-op, keeping revision
+ * continuity intact.
+ */
+export function stripRoomMemoryFromMobileSnapshotPatch(
+  patch: MobileWorkspaceSnapshotPatch
+): MobileWorkspaceSnapshotPatch {
+  const upsert = patch.rooms?.upsert
+  if (!upsert?.some((room) => room.memory !== undefined || room.promptBudget !== undefined)) return patch
+  return {
+    ...patch,
+    rooms: {
+      upsert: upsert.map((room) => {
+        if (room.memory === undefined && room.promptBudget === undefined) return room
+        const { memory: _memory, promptBudget: _promptBudget, ...rest } = room
+        return rest as MobileSyncedRoomPatch
+      }),
+      remove: patch.rooms!.remove
+    }
+  }
+}
+
+/**
+ * Strips `activeRuns` from a patch for clients that have not advertised
+ * `MOBILE_SYNC_LIVE_RUNS_CAPABILITY`. A patch whose only change was `activeRuns`
+ * becomes a header-only no-op, keeping revision continuity intact.
+ */
+export function stripLiveRunsFromMobileSnapshotPatch(
+  patch: MobileWorkspaceSnapshotPatch
+): MobileWorkspaceSnapshotPatch {
+  if (patch.activeRuns === undefined) return patch
+  const { activeRuns: _activeRuns, ...rest } = patch
+  return rest
+}
+
+const OPTIONAL_ROOM_KEYS = ['pinned', 'coordinatorId', 'speaker', 'turn', 'error', 'liveReply', 'memory', 'promptBudget', 'branchOrigin'] as const
 const ROOM_PATCH_KEYS = [
   'title',
   'pinned',
@@ -677,6 +940,7 @@ const ROOM_PATCH_KEYS = [
   'liveReply',
   'memory',
   'promptBudget',
+  'branchOrigin',
   'updatedAtMs'
 ] as const
 
@@ -740,6 +1004,10 @@ export function diffMobileSnapshots(
   }
   if (prev.tasks !== next.tasks && next.tasks !== undefined) {
     patch.tasks = next.tasks
+    changed = true
+  }
+  if (prev.activeRuns !== next.activeRuns && next.activeRuns !== undefined) {
+    patch.activeRuns = next.activeRuns
     changed = true
   }
 
@@ -847,6 +1115,7 @@ export function applyMobileSnapshotPatch(
 
   const decisions = patch.decisions !== undefined ? patch.decisions : base.decisions
   const tasks = patch.tasks !== undefined ? patch.tasks : base.tasks
+  const activeRuns = patch.activeRuns !== undefined ? patch.activeRuns : base.activeRuns
 
   return {
     version: 1,
@@ -860,7 +1129,8 @@ export function applyMobileSnapshotPatch(
     approvals: patch.approvals ?? base.approvals,
     ...(rooms !== undefined ? { rooms } : {}),
     ...(decisions !== undefined ? { decisions } : {}),
-    ...(tasks !== undefined ? { tasks } : {})
+    ...(tasks !== undefined ? { tasks } : {}),
+    ...(activeRuns !== undefined ? { activeRuns } : {})
   }
 }
 
@@ -1126,6 +1396,91 @@ export type MobileSendResult =
   | { ok: true; messageId: string }
   | { ok: false; status: 400 | 404 | 409 | 503; message: string }
 
+export const MOBILE_ROOM_CONCLUSION_MESSAGE_ID_MAX_CHARS = 256
+
+export interface MobileRoomSendConclusionCommand {
+  roomId: string
+  messageId: string
+}
+
+export type MobileRoomSendConclusionErrorCode =
+  | 'invalid_request'
+  | 'room_not_found'
+  | 'not_a_branch'
+  | 'parent_missing'
+  | 'invalid_message'
+  | 'duplicate_request'
+  | 'unavailable'
+
+export type MobileRoomSendConclusionResult =
+  | { ok: true }
+  | {
+      ok: false
+      status: 400 | 404 | 409 | 503
+      code: MobileRoomSendConclusionErrorCode
+      message: string
+    }
+
+/* -------------------------------------------------------------------------- */
+/* Mobile P1: live runs stop, prompt templates & transcript export            */
+/* -------------------------------------------------------------------------- */
+
+export const MOBILE_PROMPT_TEMPLATES_MAX_COUNT = 200
+export const MOBILE_PROMPT_TEMPLATE_BODY_MAX_BYTES = 16 * 1024
+/** UTF-8 byte cap on `content` returned by the mobile transcript export endpoints. */
+export const MOBILE_TRANSCRIPT_EXPORT_MAX_BYTES = 2 * 1024 * 1024
+
+/** Public prompt template projection for `GET /api/mobile/v1/prompt-templates`. */
+export interface MobilePromptTemplate {
+  id: string
+  title: string
+  description?: string
+  trigger?: string
+  category?: string
+  /** At most `MOBILE_PROMPT_TEMPLATE_BODY_MAX_BYTES` UTF-8 bytes. */
+  body: string
+  /** User-fillable `{{variable}}` names in first-appearance order (built-in cursor/clipboard/date/bot excluded). */
+  variables: string[]
+  /** Epoch ms. */
+  updatedAt: number
+}
+
+export type MobileLiveRunStopErrorCode = 'run_not_found' | 'unavailable'
+
+export type MobileLiveRunStopResult =
+  | { ok: true; stopped: boolean }
+  | { ok: false; status: 404 | 503; code: MobileLiveRunStopErrorCode; message: string }
+
+export type MobileTranscriptExportTarget =
+  | { kind: 'bot'; botId: string }
+  | { kind: 'room'; roomId: string }
+
+/** Main -> renderer request to render a whitelisted transcript export for an authenticated device. */
+export interface MobileTranscriptExportCommand {
+  target: MobileTranscriptExportTarget
+  format: TranscriptExportFormat
+  /** Platforms this client may decode; bots on any other platform must return `not_found`. */
+  allowedPlatforms: readonly MobilePlatformId[]
+}
+
+export type MobileTranscriptExportErrorCode = 'invalid_request' | 'not_found' | 'unavailable'
+
+export type MobileTranscriptExportResult =
+  | {
+      ok: true
+      format: TranscriptExportFormat
+      filename: string
+      mimeType: string
+      content: string
+      truncated: boolean
+    }
+  | {
+      ok: false
+      status: 400 | 404 | 503
+      code: MobileTranscriptExportErrorCode
+      message: string
+    }
+
 export interface MobileDecisionDecideCommand {
   deviceId?: string
   decisionId: string
@@ -1296,4 +1651,19 @@ export function parsePairingUri(raw: string): PairingUriParts | null {
   } catch {
     return null
   }
+}
+
+/**
+ * `JSON.stringify` emits lone UTF-16 surrogates as `\ud800`–`\udfff`, which is
+ * valid wire UTF-8 but rejected by Apple `JSONDecoder` ("Missing low code point
+ * in surrogate pair"). Replace only odd-backslash surrogate escapes with
+ * `\ufffd`, keeping valid pairs (emitted literally) and escaped `\\ud800` text.
+ */
+export function sanitizeMobileSyncJson(json: string): string {
+  if (!json.includes('\\u')) return json
+  return json.replace(/\\+u[dD][89a-fA-F][0-9a-fA-F]{2}/g, (match) => {
+    const backslashes = match.match(/^\\+/)![0].length
+    if (backslashes % 2 === 0) return match
+    return `${'\\'.repeat(backslashes - 1)}\\ufffd`
+  })
 }
