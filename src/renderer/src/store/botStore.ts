@@ -29,6 +29,7 @@ import {
 } from './delivery'
 import { createShardedWorkspaceStorage } from './workspaceStorage'
 import { useDsBotSecretsStore } from './dsBotSecretsStore'
+import { clearMotion, evictMotion } from './museMotion'
 import {
   antigravityHistory, cueHistory, dotHistory, dsBotHistory, geminiWebHistory, grokHistory, harkHistory, hermesHistory, mergeHydratedMessages, orcaHistory,
   mergeIncomingReply, mergeReplyDelta, museHistory, reconcileOrcaHistory, sameChatMessage, type HydratedMergeOptions
@@ -281,7 +282,7 @@ export interface BotHubState {
   addBot: (input: NewBotInput) => string
   addAccountsToBot: (botId: string, drafts: AccountDraft[]) => void
   renameBot: (botId: string, name: string, opts?: { lock?: boolean }) => void
-  setBotAvatar: (botId: string, avatar: string | undefined) => void
+  setBotAvatar: (botId: string, avatar: string | undefined, mode?: Bot['avatarMode']) => void
   setBotCharacter: (botId: string, character: { shape?: string; color?: string }) => void
   /** Delete a bot; accounts no other bot uses are signed out and dropped. */
   removeBot: (botId: string) => Promise<void>
@@ -813,6 +814,7 @@ export const useBotStore = create<BotHubState>()(
 
   const cleanupAccount = (account: BotAccount): Promise<void> => {
     const { id: accountId, platformId } = account
+    evictMotion({ accountId })
     const pending = accountCleanup.get(accountId)
     if (pending) return pending
     const connection = accountConnections.get(accountId)
@@ -856,6 +858,7 @@ export const useBotStore = create<BotHubState>()(
         await bridge?.muse?.setProxy?.(accountId, { mode: 'direct' }).catch(() => undefined)
       }
     }).finally(() => {
+      evictMotion({ accountId })
       accountCleanup.delete(accountId)
       patchAccount(accountId, { pending: false })
       flushWorkspacePersistence()
@@ -1834,7 +1837,10 @@ export const useBotStore = create<BotHubState>()(
       if (trimmed) patchBot(botId, () => ({ name: trimmed, nameLocked: opts?.lock ?? true }))
     },
 
-    setBotAvatar: (botId, avatar) => patchBot(botId, () => ({ avatar })),
+    setBotAvatar: (botId, avatar, mode) => patchBot(botId, b => ({
+      avatar,
+      ...(b.platformId === 'meta-muse' ? { avatarMode: mode ?? (avatar ? 'photo' as const : 'character' as const) } : {})
+    })),
 
     setBotCharacter: (botId, character) =>
       patchBot(botId, (b) => ({
@@ -1846,6 +1852,7 @@ export const useBotStore = create<BotHubState>()(
       const state = get()
       const bot = state.bots.find((b) => b.id === botId)
       if (!bot) return
+      evictMotion({ botId })
       markSessionSelection(botId)
       transcriptTransitions.delete(botId)
       pendingHarkSelections.delete(botId)
@@ -2761,6 +2768,7 @@ export const useBotStore = create<BotHubState>()(
     removeAccountFromBot: (botId, accountId) => {
       const bot = get().bots.find((b) => b.id === botId)
       if (!bot || bot.accountIds.length <= 1 || !bot.accountIds.includes(accountId)) return
+      evictMotion({ botId, accountId })
       if (bot.activeAccountId === accountId) {
         const replacement = bot.accountIds.find((id) => id !== accountId)!
         get().setActiveAccount(botId, replacement)
@@ -4170,6 +4178,7 @@ export const useBotStore = create<BotHubState>()(
       pendingHarkSelections.clear()
       transcriptTransitions.clear()
       historyRefreshCoordinator.clear()
+      clearMotion()
       accountGenerations.clear()
       cueRosterGenerations.clear()
       workspaceGeneration = Symbol()

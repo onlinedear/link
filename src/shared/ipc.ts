@@ -359,6 +359,8 @@ export interface MuseIdentityView {
   displayName?: string
   emoji?: string
   avatarDataUrl?: string
+  motion?: { idle?: string; working?: string }
+  avatarIssue?: 'denied' | 'identity' | 'download' | 'size' | 'format' | 'url'
   avatarColor?: string
 }
 

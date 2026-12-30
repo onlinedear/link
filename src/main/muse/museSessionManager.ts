@@ -1,4 +1,5 @@
 import { nativeDisplayCopy } from '../nativeDisplayCopy'
+import { updateMuseNotificationPortrait } from './notificationPortrait'
 import { recordHttp, responseBytes } from '../muse-native/traffic'
 import { loadBackgroundOnline, museWanted, saveBackgroundOnline } from './museBackgroundOnline'
 import { BrowserWindow, dialog, session as electronSession, shell, type WebContents } from 'electron'
@@ -924,6 +925,7 @@ export class MuseSessionManager {
     const { accountId } = session
     if (this.sessions.get(accountId) !== session) return
     const wasSignedIn = session.status.signedIn
+    if (wasSignedIn) updateMuseNotificationPortrait(accountId)
     session.status.signedIn = false
     session.status.ready = false
     session.status.phase = 'signed-out'
@@ -1068,6 +1070,7 @@ export class MuseSessionManager {
     if (session) {
       session.identity = identity
       session.identitySynced = true
+      updateMuseNotificationPortrait(accountId, identity.avatarDataUrl)
     }
     if (identity.displayName || identity.avatarDataUrl || identity.emoji) {
       this.emit({ type: 'identity', accountId, identity })
@@ -1862,6 +1865,7 @@ export class MuseSessionManager {
     const session = this.sessions.get(accountId)
     this.sessions.delete(accountId)
     if (session) {
+      updateMuseNotificationPortrait(accountId)
       clearInterval(session.pollTimer)
       clearInterval(session.quotaTimer)
       this.disposeNative(session)
