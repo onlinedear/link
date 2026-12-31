@@ -8,6 +8,7 @@ import {
   type KeepAwakeSettings,
   type KeepAwakeState
 } from '@shared/keepAwake'
+import { assertPrimaryWindowSender } from './ipcSenderGuard'
 import { writeJsonAtomic } from './jsonFile'
 
 /** How often live work is re-checked; sleep needs minutes of idle, so this is plenty. */
@@ -81,13 +82,11 @@ export function startKeepAwake(
 ): void {
   probes = liveProbes
   ipcMain.handle(KEEP_AWAKE_CHANNELS.getState, (event) => {
-    const win = getWindow()
-    if (!win || win.isDestroyed() || event.sender !== win.webContents) throw new Error('Untrusted sender')
+    assertPrimaryWindowSender(event, getWindow)
     return evaluate()
   })
   ipcMain.handle(KEEP_AWAKE_CHANNELS.setSettings, (event, patch: unknown) => {
-    const win = getWindow()
-    if (!win || win.isDestroyed() || event.sender !== win.webContents) throw new Error('Untrusted sender')
+    assertPrimaryWindowSender(event, getWindow)
     settings = normalizeKeepAwakeSettings({ ...loadSettings(), ...(patch && typeof patch === 'object' ? patch : {}) })
     writeJsonAtomic(file(), settings, 0o600)
     return evaluate()

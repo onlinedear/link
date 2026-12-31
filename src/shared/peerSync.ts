@@ -7,6 +7,7 @@ export const PEER_SYNC_CHANNELS = {
   accept: 'bothub:peer-sync:accept',
   decline: 'bothub:peer-sync:decline',
   revoke: 'bothub:peer-sync:revoke',
+  cancelDm: 'bothub:peer-sync:cancel-dm',
   send: 'bothub:peer-sync:send',
   createRoom: 'bothub:peer-sync:create-room',
   addRoomMember: 'bothub:peer-sync:add-room-member',
@@ -30,7 +31,9 @@ export const PEER_SYNC_CHANNELS = {
   listRelayServers: 'bothub:peer-sync:list-relay-servers',
   probeRelayServer: 'bothub:peer-sync:probe-relay-server',
   stateChanged: 'bothub:peer-sync:state-changed',
-  inbound: 'bothub:peer-sync:inbound'
+  inbound: 'bothub:peer-sync:inbound',
+  inviteLink: 'bothub:peer-sync:invite-link',
+  inviteLinkReady: 'bothub:peer-sync:invite-link-ready'
 } as const
 
 export interface PeerTranscriptEntry {
@@ -41,7 +44,16 @@ export interface PeerTranscriptEntry {
   direction: 'in' | 'out'
 }
 
+export interface PeerDmOutbox {
+  /** Slots left for this peer. Queued room messages use the same slots. */
+  remaining: number
+  limit: number
+  /** Queued DMs that can still be cancelled. `retry` means a send was already attempted. */
+  pending: readonly { id: string; preview: string; retry: boolean }[]
+}
+
 export interface PeerSyncPeerView {
+  dmOutbox?: PeerDmOutbox
   peerId: string
   label: string
   status: 'pending' | 'paired' | 'revoked'
@@ -209,6 +221,17 @@ export interface PeerInbound {
   at: number
 }
 
+/**
+ * A validated `botark://peer-invite` deep link delivered to the renderer for review.
+ * Pre-fills the pairing dialog only; it never starts PeerSync, dials, or accepts a peer.
+ */
+export interface PeerInviteLinkEvent {
+  token: string
+  peerId: string
+  label?: string
+  expiresAt: number
+}
+
 export interface PeerIsolatedBotCatalog {
   supported: ReadonlyArray<{
     platformId: string
@@ -231,6 +254,8 @@ export interface PeerSyncBridge {
   accept(peerId: string): Promise<PeerSyncStateView>
   decline(peerId: string): Promise<PeerSyncStateView>
   revoke(peerId: string): Promise<PeerSyncStateView>
+  /** Drop a queued DM. Resolves to false when its delivery status changed since `retry` was read. */
+  cancelDm?(peerId: string, id: string, retry: boolean): Promise<boolean>
   send(peerId: string, body: string): Promise<{ id: string }>
   createRoom(title: string): Promise<{ roomId: string }>
   addRoomMember(roomId: string, peerId: string): Promise<PeerSyncStateView>
@@ -255,4 +280,6 @@ export interface PeerSyncBridge {
   probeRelayServer(sshHost: string): Promise<PeerRelayServerProbeResult>
   onStateChanged(listener: (state: PeerSyncStateView) => void): () => void
   onInbound(listener: (message: PeerInbound) => void): () => void
+  /** Subscribe to validated `botark://peer-invite` deep links. Signals readiness so queued links flush once. */
+  onInviteLink?(listener: (invite: PeerInviteLinkEvent) => void): () => void
 }

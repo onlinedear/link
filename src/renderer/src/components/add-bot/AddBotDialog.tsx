@@ -12,6 +12,7 @@ import { MuseBatchImport } from './MuseBatchImport'
 import { DsBotConnectForm } from '@/components/dsbot/DsBotConnectForm'
 import { OrcaConnectForm } from '@/components/orca/OrcaConnectForm'
 import { AcpConnectForm } from '@/components/acp/AcpConnectForm'
+import { FoConnectForm } from '@/components/fo/FoConnectForm'
 import { ArkRelayOrbSvg } from '@/components/ui/ArkGlyphs'
 import { BotAvatar } from '@/components/ui/Avatar'
 import { Button } from '@/components/ui/Button'
@@ -85,6 +86,8 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
   /** Local ACP agent (Kiro CLI, …) being connected, then confirmed ready. */
   const [acpConnectFor, setAcpConnectFor] = useState<AcpPlatformId | null>(null)
   const [acpReady, setAcpReady] = useState<{ handle: string; displayName: string } | null>(null)
+  const [foConnectOpen, setFoConnectOpen] = useState(false)
+  const [foReady, setFoReady] = useState<{ handle: string; displayName: string } | null>(null)
   const activeGeminiAccount = useRef<string | null>(null)
   activeGeminiAccount.current = geminiOpen ? login.accountId : null
   const activeQwenAccount = useRef<string | null>(null)
@@ -140,6 +143,10 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
     }
     if (isAcpPlatform(platformId)) {
       setAcpConnectFor(platformId)
+      return
+    }
+    if (platformId === 'fo') {
+      setFoConnectOpen(true)
       return
     }
     login.start(platformId)
@@ -198,6 +205,9 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
     if (acpReady && !created.current) {
       void window.electron?.acp?.clearAuth?.(login.accountId).catch(() => undefined)
     }
+    if (foReady && !created.current) {
+      void window.electron?.fo?.clearAuth?.(login.accountId).catch(() => undefined)
+    }
     login.discard()
     onClose()
   }
@@ -233,8 +243,8 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
         {
           key: login.accountId,
           accountId: login.accountId,
-          displayName: hermesReady?.displayName || orcaReady?.displayName || acpReady?.displayName || name,
-          handle: hermesReady?.handle || orcaReady?.handle || acpReady?.handle || ''
+          displayName: hermesReady?.displayName || orcaReady?.displayName || acpReady?.displayName || foReady?.displayName || name,
+          handle: hermesReady?.handle || orcaReady?.handle || acpReady?.handle || foReady?.handle || ''
         }
       ]
     })
@@ -249,7 +259,7 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
     : geminiOpen ? t('Configure Gemini connection')
     : qwenOpen ? t('Configure Qwen connection')
     : doubaoOpen ? t('Configure Doubao connection')
-    : hermesReady || orcaReady || acpReady
+    : hermesReady || orcaReady || acpReady || foReady
       ? t('Set up your bot')
       : acpConnectFor && phase.kind === 'idle'
         ? desktopCopy('连接 {0}', 'Connect {0}', [getPlatform(acpConnectFor).name])
@@ -259,6 +269,8 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
           ? t('Connect DS Bot')
           : orcaConnectOpen && phase.kind === 'idle'
             ? t('Connect Orca')
+            : foConnectOpen && phase.kind === 'idle'
+              ? t('Connect Fo')
           : grokAccountChoiceOpen && phase.kind === 'idle'
           ? desktopCopy("添加 Grok Bot", "Add Grok Bot")
           : phase.kind === 'idle'
@@ -340,6 +352,18 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
             onClick={() => {
               login.discard()
               setOrcaConnectOpen(false)
+            }}
+            className="-ml-1"
+          >
+            <ChevronLeft />
+          </IconButton>
+        ) : foConnectOpen && !foReady && phase.kind === 'idle' ? (
+          <IconButton
+            label={t('Back')}
+            size="sm"
+            onClick={() => {
+              login.discard()
+              setFoConnectOpen(false)
             }}
             className="-ml-1"
           >
@@ -512,6 +536,17 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
               />
             </div>
           )}
+          {!batch && phase.kind === 'idle' && foConnectOpen && !foReady && (
+            <div key="fo-connect" className="pt-1">
+              <FoConnectForm
+                accountId={login.accountId}
+                onConnected={(info) => {
+                  if (!isCurrentWizard()) return
+                  setFoReady(info)
+                }}
+              />
+            </div>
+          )}
           {!batch && phase.kind === 'idle' && acpConnectFor && acpReady && (
             <NameStep
               key="acp-name"
@@ -527,7 +562,22 @@ function AddBotFlow({ open, wizardId }: { open: boolean; wizardId: number }) {
               onDone={(name, avatar) => finish(acpConnectFor, name, avatar)}
             />
           )}
-          {!batch && phase.kind === 'idle' && !grokAccountChoiceOpen && !geminiOpen && !qwenOpen && !doubaoOpen && !hermesConnectOpen && !hermesReady && !dsBotConnectOpen && !orcaConnectOpen && !orcaReady && !acpConnectFor && (
+          {!batch && phase.kind === 'idle' && foReady && (
+            <NameStep
+              key="fo-name"
+              platformId="fo"
+              isCurrentWizard={isCurrentWizard}
+              template={template}
+              onTemplate={setTemplate}
+              defaultName={freshName(
+                foReady.displayName || localizeTemplate(template, locale).name || 'Fo',
+                bots.map((b) => b.name)
+              )}
+              takenNames={bots.map((b) => b.name)}
+              onDone={(name, avatar) => finish('fo', name, avatar)}
+            />
+          )}
+          {!batch && phase.kind === 'idle' && !grokAccountChoiceOpen && !geminiOpen && !qwenOpen && !doubaoOpen && !hermesConnectOpen && !hermesReady && !dsBotConnectOpen && !orcaConnectOpen && !orcaReady && !acpConnectFor && !foConnectOpen && !foReady && (
             <PlatformStep
               key="platform"
               listRef={listRef}

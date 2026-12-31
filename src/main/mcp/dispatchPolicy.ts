@@ -1,4 +1,5 @@
 import {
+  canonicalDispatchTargetId,
   DEFAULT_DISPATCH_CATEGORY_POLICIES,
   DISPATCH_OPERATION_CATEGORIES,
   type DispatchAgentTarget,
@@ -51,7 +52,7 @@ export function resolveDispatchCategoryPolicy(
 
 export function classifyDispatchToolCategory(toolName: string): DispatchOperationCategory {
   const name = toolName.trim().toLowerCase()
-  if (name === 'vault_autofill' || name === 'vault_list_entries') return 'credentials'
+  if (name === 'vault_autofill' || name === 'vault_list_entries' || name === 'vault_store_credential') return 'credentials'
   if (
     name === 'list_agents' ||
     name === 'get_task_result' ||
@@ -81,14 +82,14 @@ export function effectiveDispatchTargets(
   globalTargets: readonly DispatchAgentTarget[],
   tokenTargets: readonly DispatchAgentTarget[]
 ): DispatchAgentTarget[] {
-  const allowed = new Set(globalTargets.map((t) => `${t.accountId}:${t.agentId}`))
+  const allowed = new Set(globalTargets.map(canonicalDispatchTargetId))
   const seen = new Set<string>()
   const out: DispatchAgentTarget[] = []
   for (const target of tokenTargets) {
-    const key = `${target.accountId}:${target.agentId}`
+    const key = canonicalDispatchTargetId(target)
     if (!allowed.has(key) || seen.has(key)) continue
     seen.add(key)
-    out.push({ accountId: target.accountId, agentId: target.agentId })
+    out.push({ ...target })
   }
   return out
 }

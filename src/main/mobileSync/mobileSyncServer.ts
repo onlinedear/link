@@ -2,8 +2,10 @@
  * Zero-Server Local / Tailscale Companion Sync Bridge for BotArk iOS.
  *
  * Runs strictly inside BotArk Desktop (opt-in, no cloud relay server):
- * - Discovers LAN Wi-Fi & Tailscale IPv4 addresses automatically
- * - Issues short-lived 256-bit QR pairing tokens (`link://pair?...`)
+ * - Discovers LAN Wi-Fi & Tailscale addresses automatically; `'tailscale-localhost'`
+ *   bind mode restricts every HTTP request and WebSocket upgrade to loopback and
+ *   Tailscale peers (checked on `req.socket.remoteAddress`) and advertises only those hosts
+ * - Issues short-lived 256-bit (32-byte) QR pairing tokens (`link://pair?...`)
  * - Authenticates paired iOS devices with SHA-256 hashed Bearer tokens stored in `mobile-sync-devices.json` (`0600`)
  * - Streams live workspace snapshots, message deltas, tool calls, typing, status & approvals over WebSocket
  * - Relays iOS user sends / stop / new-session / approval decisions into BotArk Desktop's native adapters
@@ -17,8 +19,10 @@ import { WebSocketServer, WebSocket } from 'ws'
 import {
   applyMobileSnapshotPatch,
   buildPairingUri,
+  isMobileSyncBindMode,
   MOBILE_LIVE_RUNS_MAX_ENTRIES,
   MOBILE_ROOM_CONCLUSION_MESSAGE_ID_MAX_CHARS,
+  MOBILE_SYNC_CLOSE_BIND_MODE_CHANGED,
   MOBILE_SYNC_DECISIONS_CAPABILITY,
   MOBILE_SYNC_EXTENDED_PLATFORMS_CAPABILITY,
   MOBILE_SYNC_LIVE_RUNS_CAPABILITY,
@@ -65,6 +69,7 @@ import {
   type MobileSyncedDecision,
   type MobileSyncedLiveRun,
   type MobileSyncedRoom,
+  type MobileSyncBindMode,
   type MobileSyncStateView,
   type MobileTranscriptExportCommand,
   type MobileTranscriptExportResult,
@@ -81,6 +86,12 @@ import {
   type TranscriptExportFormat
 } from '@shared/transcriptExport'
 import { readJsonFile, writeJsonAtomic } from '../jsonFile'
+import {
+  discoverReachableHosts,
+  hasTailscaleInterface,
+  isPeerAllowedForBindMode,
+  type NetworkInterfaceMap
+} from './mobileSyncBindPolicy'
 import { sanitizeMobilePromptTemplates } from './mobilePromptTemplates'
 import {
   encryptAesGcmCombined,
@@ -115,6 +126,8 @@ interface OutboundFrame {
 
 interface ClientSocket {
   deviceId: string
+  /** Kernel-reported TCP peer address captured at upgrade time (used when bind mode changes). */
+  remoteAddress: string
   awaitingPong: boolean
   /** Consecutive heartbeat intervals without a pong (mobile sleep/background tolerance). */
   missedPongs: number
@@ -260,6 +273,12 @@ export interface MobileSyncServerOptions {
   }) => Promise<{ ok: true; [key: string]: unknown } | { ok: false; status: number; message: string }>
   relayOrigins?: () => string[]
   relayStatus?: () => MobileRelayStatusView
+  /** Initial bind mode (defaults to `'all'`). */
+  bindMode?: MobileSyncBindMode
+  /** Show the one-time upgrade hint recommending `'tailscale-localhost'`. */
+  recommendTailscaleBind?: boolean
+  /** Interface source for host discovery and Tailscale detection (defaults to `os.networkInterfaces`). */
+  getNetworkInterfaces?: () => NetworkInterfaceMap
 }
 
 export const MOBILE_SEND_UNCONFIRMED = {
@@ -297,36 +316,16 @@ export const MOBILE_TRANSCRIPT_EXPORT_UNCONFIRMED = {
 } as const
 
 /**
- * Rank local IPv4 addresses for iPhone reachability:
- * 1. Primary LAN Wi-Fi (`en0` / `192.168.*` / `10.*` / `172.16-31.*`)
- * 2. Tailscale / CGNAT overlay (`100.64.0.0/10`)
- * Excludes loopback (`127.*`) and link-local (`169.254.*`).
+ * Rank local addresses for phone reachability under `mode`:
+ * - `'all'`: primary LAN Wi-Fi (`en0` / `192.168.*` / `10.*` / `172.16-31.*`)
+ *   then Tailscale CGNAT (`100.64.0.0/10`); loopback and link-local excluded.
+ * - `'tailscale-localhost'`: Tailscale IPv4/IPv6 only (loopback fallback).
  */
-export function discoverReachableLanHosts(): string[] {
-  const ifaces = networkInterfaces()
-  const scored: Array<{ ip: string; score: number }> = []
-  const seen = new Set<string>()
-
-  for (const [name, entries] of Object.entries(ifaces)) {
-    if (!entries) continue
-    for (const entry of entries) {
-      if (entry.family !== 'IPv4' || entry.internal) continue
-      const ip = entry.address
-      if (!ip || seen.has(ip) || ip.startsWith('127.') || ip.startsWith('169.254.')) continue
-      seen.add(ip)
-
-      let score = 50
-      if (name === 'en0' || name === 'Wi-Fi' || name === 'wlan0') score = 10
-      else if (ip.startsWith('192.168.')) score = 20
-      else if (ip.startsWith('10.')) score = 25
-      else if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) score = 30
-      else if (/^100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\./.test(ip)) score = 35 // Tailscale CGNAT
-      scored.push({ ip, score })
-    }
-  }
-
-  scored.sort((a, b) => a.score - b.score || a.ip.localeCompare(b.ip))
-  return scored.length > 0 ? scored.map((s) => s.ip) : ['127.0.0.1']
+export function discoverReachableLanHosts(
+  mode: MobileSyncBindMode = 'all',
+  ifaces: NetworkInterfaceMap = networkInterfaces()
+): string[] {
+  return discoverReachableHosts(mode, ifaces)
 }
 
 /** Env var naming public HTTPS relay origins (comma-separated) that forward to this server. */
@@ -393,6 +392,9 @@ export class MobileSyncServer {
   private pairKey: string | null = null
   private pairExpiresAtMs: number | null = null
   private includeDirectCredentials = true
+  private bindMode: MobileSyncBindMode
+  private tailscaleDetected = false
+  private recommendTailscaleBind: boolean
   private latestSnapshot: MobileWorkspaceSnapshot
   private botPlatformsRef: MobileWorkspaceSnapshot['bots'] | undefined
   private readonly botPlatformById = new Map<string, MobilePlatformId>()
@@ -429,6 +431,9 @@ export class MobileSyncServer {
     this.options = options
     this.hostLabel = (options.hostName || hostname() || 'Link Desktop').replace(/\.local$/i, '')
     this.appVersion = options.appVersion || '0.8.0'
+    this.bindMode = isMobileSyncBindMode(options.bindMode) ? options.bindMode : 'all'
+    this.recommendTailscaleBind = Boolean(options.recommendTailscaleBind)
+    this.tailscaleDetected = hasTailscaleInterface(this.readInterfaces())
     this.latestSnapshot = {
       version: 1,
       updatedAtMs: Date.now(),
@@ -493,9 +498,44 @@ export class MobileSyncServer {
   }
 
   private rotatePairingSecretsInternal(): void {
-    this.pairToken = generateRandomToken(24)
+    // 32 bytes = 256-bit single-use pairing token (43 base64url chars).
+    this.pairToken = generateRandomToken(32)
     this.pairKey = generateAes256KeyBase64Url()
     this.pairExpiresAtMs = Date.now() + PAIR_TTL_MS
+  }
+
+  private readInterfaces(): NetworkInterfaceMap {
+    try {
+      return (this.options.getNetworkInterfaces ?? networkInterfaces)()
+    } catch {
+      return {}
+    }
+  }
+
+  /** Recomputes advertised `hosts` (filtered by bind mode) and `tailscaleDetected`; returns true when either changed. */
+  private refreshNetworkView(): boolean {
+    const ifaces = this.readInterfaces()
+    const nextHosts = this.pairingHosts()
+    const nextTailscale = hasTailscaleInterface(ifaces)
+    const changed =
+      nextHosts.join(',') !== this.hosts.join(',') || nextTailscale !== this.tailscaleDetected
+    this.hosts = nextHosts
+    this.tailscaleDetected = nextTailscale
+    return changed
+  }
+
+  /** Gate on the kernel TCP peer address only; client-supplied forwarding headers are never consulted. */
+  private isPeerAllowed(req: IncomingMessage): boolean {
+    return isPeerAllowedForBindMode(req.socket?.remoteAddress, this.bindMode)
+  }
+
+  private rejectUpgrade(socket: import('node:stream').Duplex, statusLine: string): void {
+    try {
+      socket.write(`HTTP/1.1 ${statusLine}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
+    } catch {
+      /* peer already gone */
+    }
+    socket.destroy()
   }
 
   getState(): MobileSyncStateView {
@@ -537,8 +577,43 @@ export class MobileSyncServer {
       pairExpiresAtMs: this.pairExpiresAtMs,
       includeDirectCredentials: this.includeDirectCredentials,
       relay: this.options.relayStatus?.(),
+      bindMode: this.bindMode,
+      tailscaleDetected: this.tailscaleDetected,
+      recommendTailscaleBind: this.recommendTailscaleBind,
       devices
     }
+  }
+
+  getBindMode(): MobileSyncBindMode {
+    return this.bindMode
+  }
+
+  /**
+   * Switches the bind mode. The listener stays on the same port with strict
+   * per-request peer gating (so there is no rebind window, leaked listener, or
+   * port conflict); connected sockets whose peer address is disallowed under the
+   * new mode are closed immediately with `4003`, and advertised hosts refresh.
+   */
+  setBindMode(mode: MobileSyncBindMode): MobileSyncStateView {
+    if (!isMobileSyncBindMode(mode)) throw new TypeError('Invalid mobile sync bind mode')
+    const changed = mode !== this.bindMode
+    this.bindMode = mode
+    this.recommendTailscaleBind = false
+    if (this.server) this.refreshNetworkView()
+    else this.tailscaleDetected = hasTailscaleInterface(this.readInterfaces())
+    if (changed) {
+      for (const [ws, client] of this.sockets) {
+        if (isPeerAllowedForBindMode(client.remoteAddress, mode)) continue
+        this.sockets.delete(ws)
+        try {
+          ws.close(MOBILE_SYNC_CLOSE_BIND_MODE_CHANGED, 'Bind mode changed')
+        } catch {
+          ws.terminate()
+        }
+      }
+    }
+    this.emitState()
+    return this.getState()
   }
 
   start(): Promise<MobileSyncStateView> {
@@ -557,7 +632,7 @@ export class MobileSyncServer {
 
   private async startListening(): Promise<MobileSyncStateView> {
     if (this.server && this.port) {
-      this.hosts = this.pairingHosts()
+      this.refreshNetworkView()
       if (!this.pairToken || !this.pairExpiresAtMs || Date.now() > this.pairExpiresAtMs) {
         this.rotatePairingSecretsInternal()
       }
@@ -565,7 +640,7 @@ export class MobileSyncServer {
       return this.getState()
     }
 
-    this.hosts = this.pairingHosts()
+    this.refreshNetworkView()
     this.rotatePairingSecretsInternal()
 
     const preferredPort = this.options.defaultPort ?? DEFAULT_PORT
@@ -579,23 +654,27 @@ export class MobileSyncServer {
         socket.destroy()
         return
       }
+      // Fail closed on the kernel peer address before any path parsing or auth work.
+      if (!this.isPeerAllowed(req)) {
+        this.rejectUpgrade(socket, '403 Forbidden')
+        return
+      }
       try {
         const u = new URL(req.url || '/', 'http://localhost')
         if (u.pathname !== '/api/mobile/v1/ws') {
-          socket.write('HTTP/1.1 404 Not Found\r\n\r\n')
-          socket.destroy()
+          this.rejectUpgrade(socket, '404 Not Found')
           return
         }
         const tokenFromQuery = u.searchParams.get('token')
         const device = this.authenticateRequest(req) ?? this.authenticateToken(tokenFromQuery)
         if (!device) {
-          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n')
-          socket.destroy()
+          this.rejectUpgrade(socket, '401 Unauthorized')
           return
         }
+        const remoteAddress = req.socket?.remoteAddress ?? ''
         const caps = parseCapabilities(u.searchParams.get('caps'))
         wss.handleUpgrade(req, socket, head, (ws) => {
-          void this.connectSocket(ws, device.deviceId, {
+          void this.connectSocket(ws, device.deviceId, remoteAddress, {
             supportsSnapshotPatch: caps.has(MOBILE_SYNC_SNAPSHOT_PATCH_CAPABILITY),
             supportsOrcaPlatform: caps.has(MOBILE_SYNC_ORCA_PLATFORM_CAPABILITY),
             supportsExtendedPlatforms: caps.has(MOBILE_SYNC_EXTENDED_PLATFORMS_CAPABILITY),
@@ -614,7 +693,7 @@ export class MobileSyncServer {
       }
     })
 
-    const listenOn = (p: number) =>
+    const listenOn = (p: number, host: '::' | '0.0.0.0') =>
       new Promise<number>((resolve, reject) => {
         const onError = (err: Error) => {
           srv.off('listening', onListening)
@@ -627,14 +706,33 @@ export class MobileSyncServer {
         }
         srv.once('error', onError)
         srv.once('listening', onListening)
-        srv.listen(p, '0.0.0.0')
+        if (host === '::') {
+          // Dual-stack so IPv4 (as ::ffff:a.b.c.d), ::1, and Tailscale IPv6 ULA peers all reach the gate.
+          srv.listen({ port: p, host: '::', ipv6Only: false })
+        } else {
+          srv.listen(p, '0.0.0.0')
+        }
       })
 
+    const listenWithFallback = async (p: number): Promise<number> => {
+      try {
+        return await listenOn(p, '::')
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        // Only fall back to IPv4-only when IPv6 itself is unavailable; port conflicts
+        // must still surface so the ephemeral-port retry below can pick another port.
+        if (code !== 'EAFNOSUPPORT' && code !== 'EADDRNOTAVAIL' && code !== 'EPROTONOSUPPORT') {
+          throw error
+        }
+        return listenOn(p, '0.0.0.0')
+      }
+    }
+
     try {
-      this.port = await listenOn(preferredPort)
+      this.port = await listenWithFallback(preferredPort)
     } catch {
       try {
-        this.port = await listenOn(0)
+        this.port = await listenWithFallback(0)
       } catch (error) {
         wss.close()
         throw error
@@ -644,16 +742,8 @@ export class MobileSyncServer {
     this.server = srv
     this.wss = wss
     this.heartbeat = setInterval(() => {
-      // Keep advertised hosts fresh when Wi-Fi/Tailscale addresses change.
-      try {
-        const nextHosts = this.pairingHosts()
-        if (nextHosts.join(',') !== this.hosts.join(',')) {
-          this.hosts = nextHosts
-          this.emitState()
-        }
-      } catch {
-        /* ignore */
-      }
+      // Keep advertised hosts (filtered by bind mode) and Tailscale detection fresh as interfaces change.
+      if (this.refreshNetworkView()) this.emitState()
       for (const [ws, client] of this.sockets) {
         if (ws.bufferedAmount >= MAX_WS_BUFFERED_BYTES) {
           this.dropSocket(ws)
@@ -705,7 +795,9 @@ export class MobileSyncServer {
   }
 
   private pairingHosts(): string[] {
-    return discoverPairingHosts(process.env, this.options.relayOrigins?.() ?? [])
+    const direct = discoverReachableHosts(this.bindMode, this.readInterfaces())
+    const relays = [...(this.options.relayOrigins?.() ?? []), ...parseRelayOrigins(process.env[MOBILE_SYNC_RELAY_ENV])]
+    return [...direct, ...relays.filter((r, i) => relays.indexOf(r) === i)]
   }
 
   /** Re-reads pairing hosts (e.g. after the relay setting changed) without rotating secrets. */
@@ -716,7 +808,7 @@ export class MobileSyncServer {
   }
 
   rotatePairing(): MobileSyncStateView {
-    this.hosts = this.pairingHosts()
+    if (this.server) this.refreshNetworkView()
     this.rotatePairingSecretsInternal()
     this.emitState()
     return this.getState()
@@ -1461,6 +1553,7 @@ export class MobileSyncServer {
   private async connectSocket(
     ws: WebSocket,
     deviceId: string,
+    remoteAddress: string,
     capabilities: {
       supportsSnapshotPatch?: boolean
       supportsOrcaPlatform?: boolean
@@ -1477,6 +1570,7 @@ export class MobileSyncServer {
   ): Promise<void> {
     const client: ClientSocket = {
       deviceId,
+      remoteAddress,
       ready: false,
       awaitingPong: false,
       missedPongs: 0,
@@ -1689,6 +1783,15 @@ export class MobileSyncServer {
   }
 
   private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // Fail closed on the kernel peer address before any URL parsing, body read, or auth work.
+    if (!this.isPeerAllowed(req)) {
+      sendJson(res, 403, {
+        ok: false,
+        code: 'bind_mode_restricted',
+        message: 'This network interface is not allowed by the desktop bind mode'
+      })
+      return
+    }
     const method = (req.method || 'GET').toUpperCase()
     let pathname = '/'
     let searchParams = new URLSearchParams()

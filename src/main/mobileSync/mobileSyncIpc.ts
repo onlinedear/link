@@ -1,9 +1,10 @@
 import { nativeDisplayCopy } from '../nativeDisplayCopy'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, type WebContents } from 'electron'
+import { assertPrimaryWindowSender, isPrimaryWindowSender } from '../ipcSenderGuard'
 import {
+  isMobileSyncBindMode,
   MOBILE_SYNC_CHANNELS,
   type DirectHermesCredential,
   type MobileBridgeLiveEvent,
@@ -17,6 +18,7 @@ import {
   type MobileRoomSendConclusionResult,
   type MobileSendCommand,
   type MobileSendResult,
+  type MobileSyncBindMode,
   type MobileSyncStateView,
   type MobileTranscriptExportCommand,
   type MobileTranscriptExportResult,
@@ -28,6 +30,12 @@ import { getHermesAccount, listHermesAccountRecords } from '../hermes/hermesStor
 import { stopMobileLiveRun } from '../mcp/liveRunsIpc'
 import { getPromptTemplateStoreForMobile } from '../promptTemplates/promptTemplatesIpc'
 import { toMobilePromptTemplates } from './mobilePromptTemplates'
+import {
+  defaultMobileSyncEnabledPath,
+  readMobileSyncPrefs,
+  rememberMobileSyncEnabled,
+  writeMobileSyncPrefs
+} from './mobileSyncPrefs'
 import {
   defaultMobileSyncDevicesPath,
   MOBILE_DECISION_DECIDE_UNCONFIRMED,
@@ -420,11 +428,38 @@ function collectDirectHermesCredentials(): DirectHermesCredential[] {
   return out
 }
 
+function mobileSyncPrefsPath(): string {
+  return defaultMobileSyncEnabledPath(app.getPath('userData'))
+}
+
+function rememberEnabled(enabled: boolean, currentBindMode: MobileSyncBindMode): void {
+  try {
+    rememberMobileSyncEnabled(mobileSyncPrefsPath(), enabled, currentBindMode)
+  } catch {
+    /* best effort */
+  }
+}
+
+function rememberBindMode(bindMode: MobileSyncBindMode): void {
+  try {
+    writeMobileSyncPrefs(mobileSyncPrefsPath(), { enabled: rememberedEnabled(), bindMode })
+  } catch {
+    /* best effort */
+  }
+}
+
+function rememberedEnabled(): boolean {
+  return readMobileSyncPrefs(mobileSyncPrefsPath(), () => 'all').enabled
+}
+
 function ensureServer(): MobileSyncServer {
   if (!syncServer) {
+    const prefs = readMobileSyncPrefs(mobileSyncPrefsPath())
     syncServer = new MobileSyncServer({
       storePath: defaultMobileSyncDevicesPath(app.getPath('userData')),
       appVersion: app.getVersion(),
+      bindMode: prefs.bindMode,
+      recommendTailscaleBind: prefs.recommendTailscaleBind,
       getDirectCredentials: collectDirectHermesCredentials,
       onCommand: dispatchCommandToRenderer,
       onSendMessage: (command) => dispatchSendToRenderer(MOBILE_SYNC_CHANNELS.sendCommand, command),
@@ -445,26 +480,6 @@ function ensureServer(): MobileSyncServer {
   return syncServer
 }
 
-
-const MOBILE_SYNC_ENABLED_FILE = 'mobile-sync-enabled.json'
-
-function rememberEnabled(enabled: boolean): void {
-  try {
-    writeFileSync(join(app.getPath('userData'), MOBILE_SYNC_ENABLED_FILE), `${JSON.stringify({ enabled })}\n`, { mode: 0o600 })
-  } catch {
-    /* best effort */
-  }
-}
-
-function rememberedEnabled(): boolean {
-  try {
-    const raw: unknown = JSON.parse(readFileSync(join(app.getPath('userData'), MOBILE_SYNC_ENABLED_FILE), 'utf8'))
-    return Boolean(raw && typeof raw === 'object' && (raw as { enabled?: boolean }).enabled)
-  } catch {
-    return false
-  }
-}
-
 /** Restart the mobile sync server the user left running before the app quit. */
 export async function autoStartMobileSyncServer(): Promise<void> {
   if (!rememberedEnabled()) return
@@ -482,11 +497,12 @@ export async function stopMobileSyncServer(): Promise<void> {
   }
 }
 
-export function registerMobileSyncIpc(): void {
+export function registerMobileSyncIpc(getWindow: () => BrowserWindow | null): void {
   if (registered) return
   registered = true
 
   ipcMain.on(MOBILE_SYNC_CHANNELS.sendCommandResult, (event, requestId: string, result: MobileSendResult) => {
+    if (!isPrimaryWindowSender(event, getWindow)) return
     const pending = pendingSends.get(requestId)
     if (pending?.contents === event.sender) pending.finish(result)
   })
@@ -494,17 +510,20 @@ export function registerMobileSyncIpc(): void {
   ipcMain.on(
     MOBILE_SYNC_CHANNELS.sendConclusionCommandResult,
     (event, requestId: string, result: MobileRoomSendConclusionResult) => {
+      if (!isPrimaryWindowSender(event, getWindow)) return
       const pending = pendingConclusions.get(requestId)
       if (pending?.contents === event.sender) pending.finish(result)
     }
   )
 
   ipcMain.on(MOBILE_SYNC_CHANNELS.createRoomCommandResult, (event, requestId: string, result: MobileRoomCreateResult) => {
+    if (!isPrimaryWindowSender(event, getWindow)) return
     const pending = pendingRoomCreates.get(requestId)
     if (pending?.contents === event.sender) pending.finish(result)
   })
 
   ipcMain.on(MOBILE_SYNC_CHANNELS.decideDecisionCommandResult, (event, requestId: string, result: unknown) => {
+    if (!isPrimaryWindowSender(event, getWindow)) return
     if (typeof requestId !== 'string') return
     const pending = pendingDecisionDecides.get(requestId)
     if (pending?.contents !== event.sender) return
@@ -516,6 +535,7 @@ export function registerMobileSyncIpc(): void {
   })
 
   ipcMain.on(MOBILE_SYNC_CHANNELS.exportTranscriptCommandResult, (event, requestId: string, result: unknown) => {
+    if (!isPrimaryWindowSender(event, getWindow)) return
     if (typeof requestId !== 'string') return
     const pending = pendingTranscriptExports.get(requestId)
     if (pending?.contents !== event.sender) return
@@ -523,23 +543,42 @@ export function registerMobileSyncIpc(): void {
     pending.finish(validated ?? MOBILE_TRANSCRIPT_EXPORT_UNCONFIRMED)
   })
 
-  ipcMain.handle(MOBILE_SYNC_CHANNELS.getState, () => ensureServer().getState())
-  ipcMain.handle(MOBILE_SYNC_CHANNELS.start, async () => {
+  ipcMain.handle(MOBILE_SYNC_CHANNELS.getState, (event) => {
+    assertPrimaryWindowSender(event, getWindow)
+    return ensureServer().getState()
+  })
+  ipcMain.handle(MOBILE_SYNC_CHANNELS.start, async (event) => {
+    assertPrimaryWindowSender(event, getWindow)
     const next = await ensureServer().start()
-    rememberEnabled(true)
+    rememberEnabled(true, next.bindMode)
     return next
   })
-  ipcMain.handle(MOBILE_SYNC_CHANNELS.stop, async () => {
-    rememberEnabled(false)
+  ipcMain.handle(MOBILE_SYNC_CHANNELS.stop, async (event) => {
+    assertPrimaryWindowSender(event, getWindow)
+    rememberEnabled(false, ensureServer().getBindMode())
     return stopServer()
   })
-  ipcMain.handle(MOBILE_SYNC_CHANNELS.rotatePairing, () => ensureServer().rotatePairing())
+  ipcMain.handle(MOBILE_SYNC_CHANNELS.rotatePairing, (event) => {
+    assertPrimaryWindowSender(event, getWindow)
+    return ensureServer().rotatePairing()
+  })
 
-  ipcMain.handle(MOBILE_SYNC_CHANNELS.setIncludeDirectCredentials, (_event, enabled: unknown) => {
+  ipcMain.handle(MOBILE_SYNC_CHANNELS.setBindMode, (event, mode: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
+    if (!isMobileSyncBindMode(mode)) throw new TypeError('bindMode must be "tailscale-localhost" or "all"')
+    const next = ensureServer().setBindMode(mode)
+    // Explicit choice: persist bindMode (preserving auto-start) and clear the one-time upgrade hint.
+    rememberBindMode(next.bindMode)
+    return next
+  })
+
+  ipcMain.handle(MOBILE_SYNC_CHANNELS.setIncludeDirectCredentials, (event, enabled: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     return ensureServer().setIncludeDirectCredentials(Boolean(enabled))
   })
 
-  ipcMain.handle(MOBILE_SYNC_CHANNELS.setRelayConfig, async (_event, input: unknown) => {
+  ipcMain.handle(MOBILE_SYNC_CHANNELS.setRelayConfig, async (event, input: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     const config = normalizeRelayConfig(input)
     saveRelayConfig(defaultRelayConfigPath(app.getPath('userData')), config)
     const srv = ensureServer()
@@ -549,29 +588,23 @@ export function registerMobileSyncIpc(): void {
     if (config.mode === 'server' && !srv.getState().running) return srv.start()
     return srv.refreshPairingHosts()
   })
-
-  ipcMain.handle(MOBILE_SYNC_CHANNELS.revokeDevice, (_event, deviceId: unknown) => {
+  ipcMain.handle(MOBILE_SYNC_CHANNELS.revokeDevice, (event, deviceId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof deviceId !== 'string') throw new TypeError('deviceId must be a string')
     return ensureServer().revokeDevice(deviceId)
   })
 
   ipcMain.handle(MOBILE_SYNC_CHANNELS.exportOfflineBundle, async (event) => {
+    const win = assertPrimaryWindowSender(event, getWindow)
     const srv = ensureServer()
     await requestRendererSnapshot(event.sender)
     const { bundleJson, transferKey, fingerprint } = srv.createOfflineEncryptedBundle()
-    const win = BrowserWindow.fromWebContents(event.sender) ?? undefined
     const defaultName = `Link-Sync-${fingerprint}.link-sync`
-    const result = win
-      ? await dialog.showSaveDialog(win, {
-          title: nativeDisplayCopy("导出加密同步包（可通过隔空投送发送到 iPhone）", "Export encrypted sync package (can AirDrop to iPhone)"),
-          defaultPath: defaultName,
-          filters: [{ name: 'Link Sync Bundle', extensions: ['link-sync', 'botark-sync', 'json'] }]
-        })
-      : await dialog.showSaveDialog({
-          title: nativeDisplayCopy("导出加密同步包（可通过隔空投送发送到 iPhone）", "Export encrypted sync package (can AirDrop to iPhone)"),
-          defaultPath: defaultName,
-          filters: [{ name: 'Link Sync Bundle', extensions: ['link-sync', 'botark-sync', 'json'] }]
-        })
+    const result = await dialog.showSaveDialog(win, {
+      title: nativeDisplayCopy("导出加密同步包（可通过隔空投送发送到 iPhone）", "Export encrypted sync package (can AirDrop to iPhone)"),
+      defaultPath: defaultName,
+      filters: [{ name: 'Link Sync Bundle', extensions: ['link-sync', 'botark-sync', 'json'] }]
+    })
     if (result.canceled || !result.filePath) {
       return { canceled: true as const }
     }
@@ -585,6 +618,7 @@ export function registerMobileSyncIpc(): void {
   })
 
   ipcMain.on(MOBILE_SYNC_CHANNELS.pushSnapshot, (event, snapshot: unknown) => {
+    if (!isPrimaryWindowSender(event, getWindow)) return
     if (!snapshot || typeof snapshot !== 'object') return
     const { snapshotRequestId, publishSnapshot, syncEpoch, syncRevision, ...workspace } = snapshot as MobileWorkspaceSnapshotUpdate
     const sync = {
@@ -601,7 +635,8 @@ export function registerMobileSyncIpc(): void {
     }
   })
 
-  ipcMain.on(MOBILE_SYNC_CHANNELS.pushSnapshotPatch, (_event, patch: unknown) => {
+  ipcMain.on(MOBILE_SYNC_CHANNELS.pushSnapshotPatch, (event, patch: unknown) => {
+    if (!isPrimaryWindowSender(event, getWindow)) return
     if (!patch || typeof patch !== 'object') return
     ensureServer().applySnapshotPatch(patch as MobileWorkspaceSnapshotPatch)
   })
@@ -611,7 +646,8 @@ export function registerMobileSyncIpc(): void {
     void ensureServer().start().catch(() => undefined)
   }
 
-  ipcMain.on(MOBILE_SYNC_CHANNELS.pushEvent, (_event, payload: unknown) => {
+  ipcMain.on(MOBILE_SYNC_CHANNELS.pushEvent, (event, payload: unknown) => {
+    if (!isPrimaryWindowSender(event, getWindow)) return
     if (!syncServer || !payload || typeof payload !== 'object') return
     syncServer.broadcastLiveEvent(payload as MobileBridgeLiveEvent)
   })

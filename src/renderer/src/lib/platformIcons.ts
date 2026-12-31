@@ -18,6 +18,7 @@ import claudeCodeIcon from "@lobehub/icons-static-svg/icons/claudecode-color.svg
 import openClawIcon from "@lobehub/icons-static-svg/icons/openclaw-color.svg"
 import todayIcon from "@/assets/platforms/today.png"
 import rooterIcon from "@/assets/platforms/rooter.png"
+import foIcon from "@/assets/platforms/fo.svg"
 
 /**
  * Official brand marks, keyed by platform. Muse uses the white app icon from
@@ -26,6 +27,8 @@ import rooterIcon from "@/assets/platforms/rooter.png"
  * emblem; Antigravity uses Google Antigravity's official emblem; Cue uses
  * cue.im's official Cue! app icon; DS Bot uses Fei-Craft/DS-Bot's Apache-2.0 mark;
  * Orca uses stablyai/orca's official app icon (resources/build/icon.png).
+ * Fo has no public SVG brand asset on wajo.ai, so fo.svg is a simple
+ * redraw of Fo's face mark (two oval eyes and a smile).
  */
 const ICONS: Partial<Record<PlatformId, string>> = {
   "meta-muse": museIcon,
@@ -45,7 +48,8 @@ const ICONS: Partial<Record<PlatformId, string>> = {
   "claude-code": claudeCodeIcon,
   openclaw: openClawIcon,
   today: todayIcon,
-  rooter: rooterIcon
+  rooter: rooterIcon,
+  fo: foIcon
 }
 
 /**

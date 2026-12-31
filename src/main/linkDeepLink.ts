@@ -6,6 +6,7 @@ import {
   parseLinkDeepLink,
   type LinkDeepLinkAction
 } from '@shared/linkDeepLink'
+import { isPrimaryWindowSender } from './ipcSenderGuard'
 
 /** Links that arrived before the renderer drained them (cold start, window still loading). */
 const pending: LinkDeepLinkAction[] = []
@@ -28,8 +29,7 @@ export function registerLinkDeepLinkProtocol(): void {
 export function registerLinkDeepLinkIpc(windowGetter: () => BrowserWindow | null): void {
   getWindow = windowGetter
   ipcMain.handle(LINK_DEEP_LINK_CHANNELS.takePending, (event) => {
-    const win = getWindow()
-    if (!win || win.isDestroyed() || event.sender !== win.webContents) return []
+    if (!isPrimaryWindowSender(event, getWindow)) return []
     rendererSubscribed = true
     return pending.splice(0, pending.length)
   })

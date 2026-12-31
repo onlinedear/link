@@ -97,11 +97,27 @@ export function stripPlatformsFromMobileSnapshot(
   return stripUnsupportedPlatformsFromMobileSnapshot(snapshot, allowed)
 }
 
+/**
+ * Which network peers may reach the Mobile Sync HTTP/WS bridge:
+ * - `'tailscale-localhost'`: loopback (`127.0.0.0/8`, `::1`) and Tailscale
+ *   (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) only; QR advertises only those hosts.
+ * - `'all'`: every interface (LAN, hotspot, Tailscale).
+ */
+export type MobileSyncBindMode = 'tailscale-localhost' | 'all'
+
+export function isMobileSyncBindMode(value: unknown): value is MobileSyncBindMode {
+  return value === 'tailscale-localhost' || value === 'all'
+}
+
+/** WebSocket close code sent to connected devices dropped because the bind mode no longer allows their interface. */
+export const MOBILE_SYNC_CLOSE_BIND_MODE_CHANGED = 4003
+
 export const MOBILE_SYNC_CHANNELS = {
   getState: 'bothub:mobile-sync:get-state',
   start: 'bothub:mobile-sync:start',
   stop: 'bothub:mobile-sync:stop',
   rotatePairing: 'bothub:mobile-sync:rotate-pairing',
+  setBindMode: 'bothub:mobile-sync:set-bind-mode',
   setIncludeDirectCredentials: 'bothub:mobile-sync:set-include-direct-credentials',
   setRelayConfig: 'bothub:mobile-sync:set-relay-config',
   revokeDevice: 'bothub:mobile-sync:revoke-device',
@@ -1207,6 +1223,15 @@ export interface MobileRelayStatusView extends MobileRelayConfig {
   error?: string
 }
 
+/** True when at least one device that was connected in `before` is no longer connected in `after`. */
+export function didBindModeDropConnectedDevice(
+  before: readonly Pick<PairedMobileDeviceView, 'deviceId' | 'connected'>[],
+  after: readonly Pick<PairedMobileDeviceView, 'deviceId' | 'connected'>[]
+): boolean {
+  const connectedAfter = new Set(after.filter((device) => device.connected).map((device) => device.deviceId))
+  return before.some((device) => device.connected && !connectedAfter.has(device.deviceId))
+}
+
 export interface MobileSyncStateView {
   running: boolean
   port: number | null
@@ -1218,6 +1243,16 @@ export interface MobileSyncStateView {
   pairExpiresAtMs: number | null
   includeDirectCredentials: boolean
   relay?: MobileRelayStatusView
+  /** Active bind mode; enforced on every HTTP request and WebSocket upgrade. */
+  bindMode: MobileSyncBindMode
+  /** True when at least one local interface currently carries a Tailscale address. */
+  tailscaleDetected: boolean
+  /**
+   * True after upgrading from a build whose `mobile-sync-enabled.json` had no
+   * `bindMode`: the bridge stays on `'all'` so paired LAN devices keep working,
+   * and Settings shows a one-time hint recommending `'tailscale-localhost'`.
+   */
+  recommendTailscaleBind: boolean
   devices: PairedMobileDeviceView[]
   snapshotRequestId?: string
   error?: string

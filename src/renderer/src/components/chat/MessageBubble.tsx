@@ -12,6 +12,7 @@ import { getBridge } from '@/lib/bridge'
 import { ArkExportDocSvg, ArkHandoffCurveSvg, ArkShieldVaultSvg } from '@/components/ui/ArkGlyphs'
 import { ConnectorIcon } from '@/components/ui/ConnectorIcon'
 import { SwitchPill } from '@/components/ui/Controls'
+import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
 import { MarkdownText } from './MarkdownText'
 import { getMessageMedia, MediaPreview, UserAttachmentItem, WorkspaceImage } from './MediaPreview'
@@ -27,7 +28,6 @@ const ARTICLE_ICON = <FileText className="size-4" aria-hidden />
 const OPEN_PANEL_ICON = <Maximize2 className="size-3" />
 const OPEN_PANEL_SMALL_ICON = <Maximize2 className="size-3 shrink-0" />
 const QUOTE_ICON = <ArkHandoffCurveSvg className="size-3 shrink-0" />
-const COPY_ICON = <Copy className="size-3 shrink-0" />
 const SHARE_ICON = <ArkExportDocSvg className="size-3 shrink-0" />
 
 const NO_CONTENT_PLACEHOLDER = '(no content)'
@@ -145,7 +145,7 @@ function DeliveryState({ message, onRetry }: Pick<MessageBubbleProps, 'message' 
         <span className="inline-flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-right text-status-error-ink">
           <span className="inline-flex min-w-0 max-w-full items-start gap-1">
             <AlertCircle className="mt-0.5 size-3 shrink-0" aria-hidden />
-            <span className="min-w-0 break-words [overflow-wrap:anywhere]">{message.error ?? t('Not sent')}</span>
+            <span className="min-w-0 break-words [overflow-wrap:anywhere]">{message.error ? desktopNotice(message.error) : t('Not sent')}</span>
           </span>
           {onRetry && (
             <button
@@ -164,7 +164,7 @@ function DeliveryState({ message, onRetry }: Pick<MessageBubbleProps, 'message' 
         <span className="inline-flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-right text-status-attention-ink">
           <span className="inline-flex min-w-0 max-w-full items-start gap-1">
             <AlertCircle className="mt-0.5 size-3 shrink-0" aria-hidden />
-            <span className="min-w-0 break-words [overflow-wrap:anywhere]">{message.error ?? t('Delivered, but no reply')}</span>
+            <span className="min-w-0 break-words [overflow-wrap:anywhere]">{message.error ? desktopNotice(message.error) : t('Delivered, but no reply')}</span>
           </span>
           {onRetry && message.error !== SEND_STILL_PENDING_TEXT && (
             <button
@@ -1426,15 +1426,13 @@ export const MessageBubble = memo(function MessageBubble({
                   {QUOTE_ICON}
                   <span>{desktopCopy("引用", "Quote")}</span>
                 </button>
-                <button
-                  type="button"
+                <IconButton
+                  label={copiedMsg ? t('Copied') : t('Copy')}
                   onClick={copyMessageText}
-                  title={t('Copy')}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] text-ink-secondary hover:bg-hover hover:text-ink"
+                  className="-my-1.5"
                 >
-                  {copiedMsg ? <Check className="size-3 shrink-0 text-status-online" /> : COPY_ICON}
-                  <span>{copiedMsg ? desktopCopy("已复制", "Copied") : t('Copy')}</span>
-                </button>
+                  {copiedMsg ? <Check className="text-status-online" /> : <Copy />}
+                </IconButton>
                 <button
                   type="button"
                   onClick={() => triggerShareConversation({ botId: message.botId, messageId: message.id })}

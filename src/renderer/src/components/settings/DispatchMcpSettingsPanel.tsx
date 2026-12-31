@@ -1,31 +1,37 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Check, ChevronDown, Code2, Copy, Eye, Globe, KeyRound, Lock, Plus, Power, RefreshCw, RotateCw, ScrollText, ShieldCheck, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, Code2, Copy, Eye, EyeOff, Globe, KeyRound, Lock, Plus, Power, RefreshCw, RotateCw, ScrollText, ShieldCheck, Trash2, X } from 'lucide-react'
 import {
+  canonicalDispatchTargetId,
   DEFAULT_DISPATCH_CATEGORY_POLICIES,
   DISPATCH_DOT_INSTRUCTION,
   DISPATCH_OPERATION_CATEGORIES,
+  isDispatchSessionTarget,
+  isRoomEligibleDispatchTarget,
   type DispatchAgentTarget,
   type DispatchAuditDecision,
   type DispatchAuditEntry,
-  type DispatchGrokAgentOption,
   type DispatchMcpRequest,
   type DispatchMcpStateView,
   type DispatchOperationCategory,
   type DispatchPolicyMode,
+  type DispatchTargetOption,
   type DispatchTokenView,
   type DispatchTunnelMode
 } from '@shared/dispatchMcp'
+import { PLATFORMS } from '@adapters/platforms'
 import { escapeMiniAppDisplayText, type MiniAppStatus, type MiniAppView } from '@shared/miniApps'
 import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/SegmentedControl'
 import { StatusBadge } from '@/components/ui/Status'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
 import { desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useT, type TFn } from '@/lib/i18n'
+import { useRooms } from '@/rooms/roomStore'
 import { useBotStore } from '@/store/botStore'
 
-type CopyTarget = 'url' | 'token' | 'issued-token' | 'instruction'
+type CopyTarget = 'url' | 'tailscale-url' | 'token' | 'issued-token' | 'instruction'
 
 const HARD_DENIED_CATEGORIES: ReadonlySet<DispatchOperationCategory> = new Set(['credentials', 'payment'])
 
@@ -40,7 +46,20 @@ const CATEGORY_DESCRIPTION_KEYS: Record<DispatchOperationCategory, string> = {
 }
 
 function targetKey(target: DispatchAgentTarget): string {
-  return `${target.accountId}:${target.agentId}`
+  return canonicalDispatchTargetId(target)
+}
+
+function targetPlatformBadge(option: DispatchTargetOption, tr: TFn): string {
+  if (option.kind === 'room') return tr('Room')
+  return PLATFORMS.find((platform) => platform.id === option.platformId)?.name ?? option.platformId
+}
+
+function formatSessionUpdatedAt(ms: number): string {
+  try {
+    return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(ms))
+  } catch {
+    return new Date(ms).toLocaleString()
+  }
 }
 
 function categoryLabel(category: DispatchOperationCategory, tr: TFn): string {
@@ -123,12 +142,14 @@ export function DispatchMcpSettingsPanel() {
   const grokBots = useMemo(() => bots.filter((b) => b.platformId === 'grok'), [bots])
   const accounts = useBotStore((s) => s.accounts)
   const [state, setState] = useState<DispatchMcpStateView | null>(null)
-  const [catalog, setCatalog] = useState<DispatchGrokAgentOption[]>([])
+  const [catalog, setCatalog] = useState<DispatchTargetOption[]>([])
+  const rooms = useRooms((s) => s.rooms)
   const [issuedToken, setIssuedToken] = useState<DispatchMcpStateView['issuedToken']>()
   const [tokenLabel, setTokenLabel] = useState('')
   const [scopeOverride, setScopeOverride] = useState<Set<string> | null>(null)
   const [miniAppScopeOverride, setMiniAppScopeOverride] = useState<Set<string> | null>(null)
   const [expandedMiniAppId, setExpandedMiniAppId] = useState<string | null>(null)
+  const [confirmDeleteMiniAppId, setConfirmDeleteMiniAppId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [loadingAgents, setLoadingAgents] = useState(false)
   const [showToken, setShowToken] = useState(false)
@@ -136,6 +157,7 @@ export function DispatchMcpSettingsPanel() {
   const [error, setError] = useState<string>()
   const [publicUrlDraft, setPublicUrlDraft] = useState('')
   const [tunnelTokenDraft, setTunnelTokenDraft] = useState('')
+  const [tailscalePortDraft, setTailscalePortDraft] = useState('443')
   const [teamDomainDraft, setTeamDomainDraft] = useState('')
   const [audienceDraft, setAudienceDraft] = useState('')
   const [accessDraftOpen, setAccessDraftOpen] = useState(false)
@@ -166,12 +188,14 @@ export function DispatchMcpSettingsPanel() {
       if (!token && prev?.token) setShowToken(false)
       const auditLog = next.auditLog ?? prev?.auditLog
       const miniApps = next.miniApps ?? prev?.miniApps
+      const tailscaleStatus = next.tailscaleStatus ?? prev?.tailscaleStatus
       return {
         ...next,
         token,
         tokenId,
         ...(auditLog !== undefined ? { auditLog } : {}),
-        ...(miniApps !== undefined ? { miniApps } : {})
+        ...(miniApps !== undefined ? { miniApps } : {}),
+        ...(tailscaleStatus !== undefined ? { tailscaleStatus } : {})
       }
     })
     if (next.issuedToken) setIssuedToken(next.issuedToken)
@@ -238,31 +262,101 @@ export function DispatchMcpSettingsPanel() {
     if (!state || tunnelConfigHydrated.current) return
     tunnelConfigHydrated.current = true
     setPublicUrlDraft(state.config.namedTunnel?.publicUrl ?? '')
+    setTailscalePortDraft(String(state.config.tailscale?.httpsPort ?? 443))
     setTeamDomainDraft(state.config.cloudflareAccess?.teamDomain ?? '')
     setAudienceDraft(state.config.cloudflareAccess?.audience ?? '')
   }, [state])
 
+  const allowedTargets = useMemo(() => state?.config.allowedTargets ?? [], [state?.config.allowedTargets])
+
   const options = useMemo(() => {
-    const byId = new Map<string, DispatchGrokAgentOption>()
+    const byId = new Map<string, DispatchTargetOption>()
     for (const bot of grokBots) {
       const accountId = bot.activeAccountId
       const agentId = bot.selectedAgentId
       if (!accountId || !agentId) continue
-      const id = `${accountId}:${agentId}`
+      const target: DispatchAgentTarget = { accountId, agentId }
+      const id = canonicalDispatchTargetId(target)
       byId.set(id, {
-        accountId,
-        agentId,
         id,
+        kind: 'bot',
+        platformId: 'grok',
         name: bot.name || 'Grok Bot',
         description: '',
-        accountLabel: accounts[accountId]?.displayName || accounts[accountId]?.handle || accountId
+        accountLabel: accounts[accountId]?.displayName || accounts[accountId]?.handle || accountId,
+        target
       })
     }
     for (const agent of catalog) byId.set(agent.id, agent)
+    for (const room of rooms) {
+      if (!room || !room.id || !isRoomEligibleDispatchTarget(room)) continue
+      const target: DispatchAgentTarget = { kind: 'room', roomId: room.id }
+      const id = canonicalDispatchTargetId(target)
+      const memberCount = room.members.length
+      const memberPlatforms = [...new Set(room.members.map((member) =>
+        PLATFORMS.find((platform) => platform.id === member.platform)?.name ?? member.platform
+      ))]
+      byId.set(id, {
+        id,
+        kind: 'room',
+        platformId: 'room',
+        name: room.title || 'Room',
+        description: memberPlatforms.join(' · '),
+        accountLabel: `${memberCount}`,
+        target,
+        memberCount,
+        roomMode: room.mode === 'manual' ? 'manual' : 'auto'
+      })
+    }
+    // Keep explicitly allowlisted continuable conversations visible and removable even when
+    // `sessions.list` no longer returns them (deleted upstream or account temporarily offline).
+    for (const target of allowedTargets) {
+      if (!isDispatchSessionTarget(target)) continue
+      const id = canonicalDispatchTargetId(target)
+      if (byId.has(id)) continue
+      const account = accounts[target.accountId]
+      byId.set(id, {
+        id,
+        kind: 'session',
+        platformId: 'meta-muse',
+        name: target.sessionId,
+        description: '',
+        accountLabel: account?.label || account?.displayName || account?.handle || target.accountId,
+        target,
+        mode: 'continue'
+      })
+    }
     return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name))
-  }, [grokBots, accounts, catalog])
+  }, [grokBots, accounts, catalog, rooms, allowedTargets])
 
-  const allowedTargets = state?.config.allowedTargets ?? []
+  const hasMuseOptions = useMemo(() => options.some((option) => option.platformId === 'meta-muse'), [options])
+
+  const missingSessionIds = useMemo(() => {
+    const known = new Set(catalog.map((option) => option.id))
+    const missing = new Set<string>()
+    for (const target of allowedTargets) {
+      if (!isDispatchSessionTarget(target)) continue
+      const id = canonicalDispatchTargetId(target)
+      if (!known.has(id)) missing.add(id)
+    }
+    return missing
+  }, [catalog, allowedTargets])
+
+  const optionGroups = useMemo(() => {
+    const grok = options.filter((option) => option.kind === 'bot' && option.platformId === 'grok')
+    const otherBots = options.filter((option) => option.kind === 'bot' && option.platformId !== 'grok')
+    const museSessions = options
+      .filter((option) => option.kind === 'session')
+      .sort((a, b) => (b.sessionUpdatedAtMs ?? 0) - (a.sessionUpdatedAtMs ?? 0))
+    const roomOptions = options.filter((option) => option.kind === 'room')
+    return [
+      { key: 'grok', labelKey: 'Grok Bot agents', items: grok },
+      { key: 'other-bots', labelKey: 'Other platform bots', items: otherBots },
+      { key: 'muse-sessions', labelKey: 'Continuable Meta Muse conversations', items: museSessions },
+      { key: 'rooms', labelKey: 'Collaboration rooms', items: roomOptions }
+    ].filter((group) => group.items.length > 0 || (group.key === 'muse-sessions' && hasMuseOptions))
+  }, [options, hasMuseOptions])
+
   const allowedSet = useMemo(() => new Set(allowedTargets.map(targetKey)), [allowedTargets])
   const policies = state?.config.categoryPolicies ?? DEFAULT_DISPATCH_CATEGORY_POLICIES
   const tokens = useMemo(() => state?.config.tokens ?? [], [state?.config.tokens])
@@ -288,11 +382,11 @@ export function DispatchMcpSettingsPanel() {
     }
   }
 
-  const toggleAgent = (option: DispatchGrokAgentOption) => {
+  const toggleTarget = (option: DispatchTargetOption) => {
     const key = option.id
     const next = allowedSet.has(key)
       ? allowedTargets.filter((t) => targetKey(t) !== key)
-      : [...allowedTargets, { accountId: option.accountId, agentId: option.agentId }]
+      : [...allowedTargets, option.target]
     setScopeOverride(null)
     void runOp({ op: 'setAllowlist', targets: next })
   }
@@ -403,6 +497,44 @@ export function DispatchMcpSettingsPanel() {
     }
   }
 
+  const saveTailscaleConfig = async (overrides: { serveHttps?: boolean; httpsPort?: number } = {}) => {
+    const bridge = getBridge()?.dispatchMcp
+    if (!bridge || busy) return
+    const currentServe = state?.config.tailscale?.serveHttps ?? false
+    const serveHttps = overrides.serveHttps ?? currentServe
+    let httpsPort = state?.config.tailscale?.httpsPort ?? 443
+    if (overrides.httpsPort !== undefined) {
+      httpsPort = overrides.httpsPort
+    } else if (serveHttps) {
+      const trimmed = tailscalePortDraft.trim()
+      if (!/^\d{1,5}$/.test(trimmed) || Number(trimmed) < 1 || Number(trimmed) > 65_535) {
+        setError(tr('Tailscale HTTPS port must be an integer between 1 and 65535.'))
+        return
+      }
+      httpsPort = Number(trimmed)
+    }
+    setBusy(true)
+    setError(undefined)
+    try {
+      const next = await bridge.request({
+        op: 'setTailscaleConfig',
+        serveHttps,
+        httpsPort
+      })
+      if (!mounted.current) return
+      applyState(next)
+      if (next.runtime.error) {
+        setError(next.runtime.error)
+      } else if (next.config.tailscale) {
+        setTailscalePortDraft(String(next.config.tailscale.httpsPort))
+      }
+    } catch (err) {
+      if (mounted.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (mounted.current) setBusy(false)
+    }
+  }
+
   const accessEnabled = Boolean(state?.config.cloudflareAccess?.enabled)
   const accessFormOpen = accessEnabled || accessDraftOpen
 
@@ -444,16 +576,25 @@ export function DispatchMcpSettingsPanel() {
     () => [
       { value: 'off', label: tr('Off') },
       { value: 'quick', label: tr('Quick tunnel') },
-      { value: 'named', label: tr('Named domain') }
+      { value: 'named', label: tr('Named domain') },
+      { value: 'tailscale', label: tr('Tailscale') }
     ],
     [tr]
   )
 
   const running = Boolean(state?.runtime.running)
-  const tunnelMode = state?.config.tunnelMode ?? 'quick'
+  const tunnelMode = state?.config.tunnelMode ?? 'off'
+  const showLegacyTunnelNotice = Boolean(state?.config.legacyQuickTunnelNotice)
   const namedTunnel = state?.config.namedTunnel
+  const tailscaleConfig = state?.config.tailscale
+  const tailscaleStatus = state?.tailscaleStatus
+  const tailscaleServeEnabled = Boolean(tailscaleConfig?.serveHttps)
   const mcpUrl = state?.runtime.mcpUrl
-  const displayMcpUrl = mcpUrl ?? (tunnelMode === 'named' ? state?.runtime.configuredMcpUrl : undefined)
+  const displayMcpUrl =
+    mcpUrl ??
+    (tunnelMode === 'named' || (tunnelMode === 'tailscale' && tailscaleServeEnabled)
+      ? state?.runtime.configuredMcpUrl
+      : undefined)
   const token = state?.token
   const expiryText = state?.runtime.expiresAt
     ? new Date(state.runtime.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -470,7 +611,7 @@ export function DispatchMcpSettingsPanel() {
             <StatusBadge status={running ? 'online' : 'offline'} label={running ? tr('Enabled') : tr('Off')} />
           </div>
           <p className="mt-1 max-w-[620px] text-[13px] text-ink-secondary">
-            {tr('Delegate a single task from your ChatGPT / Dot private chat to an authorized Grok Bot agent over a secure MCP connector, and get the result back in Dot.')}
+            {tr('Delegate a single task from ChatGPT / Dot, Claude, Cursor, or a local script to an authorized BotArk bot or collaboration room over a secure MCP connector.')}
           </p>
         </div>
         {running ? (
@@ -495,53 +636,108 @@ export function DispatchMcpSettingsPanel() {
         </div>
       )}
 
-      {/* Agent allowlist */}
-      <section className="rounded-2xl border border-line/70 bg-surface p-5 shadow-soft">
+      {/* Delegation target allowlist (Grok bots, stateless API bots, and local collaboration rooms) */}
+      <section className="rounded-2xl border border-line/70 bg-surface p-5 shadow-soft" data-dispatch-allowlist="true">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h3 className="text-[14px] font-semibold text-ink">{tr('Allowed Grok Bot agents')}</h3>
+            <h3 className="text-[14px] font-semibold text-ink">{tr('Allowed bots & rooms')}</h3>
             <p className="mt-0.5 text-[12.5px] text-ink-secondary">
-              {tr('Only checked agents are visible to Dot. Each delegated task runs in a fresh, isolated conversation with only the task text.')}
+              {tr('Only checked targets are visible to external AI apps. Bot tasks run in a fresh, isolated session with only the task text unless you explicitly check a continuable Meta Muse conversation below; room tasks post only that text through the room’s normal orchestration.')}
             </p>
             <p className="mt-0.5 text-[12.5px] text-ink-muted">
-              {tr('Local rooms and live runs follow the same scope: a room is visible only when every bot member is an allowed agent.')}
+              {tr('Local rooms and live runs follow the same scope: a room is visible when it is checked above or when every bot member is an allowed bot.')}
             </p>
+            {hasMuseOptions && (
+              <p className="mt-0.5 text-[12.5px] text-ink-muted" data-dispatch-muse-note="true">
+                {tr('Meta Muse tasks create a new session in your Muse account with only the task text (BotArk chat history is never shared). Your Muse account’s cloud settings and quota still apply, and any Muse approval request stops the task instead of auto-approving.')}
+              </p>
+            )}
           </div>
-          <Button size="sm" variant="ghost" disabled={loadingAgents} onClick={() => void refreshAgents()}>
-            <RefreshCw className={loadingAgents ? 'animate-spin' : undefined} />{tr('Refresh')}
-          </Button>
+          <IconButton label={tr('Refresh')} disabled={loadingAgents} onClick={() => void refreshAgents()}>
+            <RefreshCw className={loadingAgents ? 'animate-spin' : undefined} />
+          </IconButton>
         </div>
 
         {options.length === 0 ? (
           <p className="mt-4 rounded-xl bg-main px-3.5 py-3 text-[12.5px] text-ink-muted ring-1 ring-line/60">
-            {tr('No Grok Bot agents found yet. Connect a Grok Bot account first, then refresh this list.')}
+            {tr('No delegatable bots or rooms found yet. Connect a Grok Bot, Meta Muse, Gemini, Qwen, or Doubao account, or create a collaboration room, then refresh this list.')}
           </p>
         ) : (
-          <ul className="mt-3 flex flex-col divide-y divide-line/60 rounded-xl bg-main ring-1 ring-line/60">
-            {options.map((option) => {
-              const checked = allowedSet.has(option.id)
-              return (
-                <li key={option.id}>
-                  <label className="flex cursor-pointer items-start gap-3 px-3.5 py-2.5 hover:bg-hover/50">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={busy}
-                      onChange={() => toggleAgent(option)}
-                      className="mt-0.5 size-4 shrink-0 accent-accent-600"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] font-medium text-ink">{option.name}</span>
-                      <span className="block truncate text-[11.5px] text-ink-muted">
-                        {option.accountLabel}
-                        {option.description ? ` · ${option.description}` : ''}
-                      </span>
+          <div className="mt-3 flex flex-col gap-3">
+            {optionGroups.map((group) => (
+              <div key={group.key} data-allowlist-group={group.key}>
+                <div className="mb-1 px-1 text-[11.5px] font-medium uppercase tracking-wide text-ink-muted">
+                  {tr(group.labelKey)}
+                </div>
+                {group.key === 'muse-sessions' && (
+                  <div
+                    role="note"
+                    data-dispatch-muse-continue-warning="true"
+                    className="mb-2 flex items-start gap-2 rounded-xl border border-status-attention/30 bg-status-attention/8 px-3.5 py-2.5 text-[12px] text-ink-secondary"
+                  >
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-attention-ink" aria-hidden />
+                    <span>
+                      {tr('External AI agents you authorize can see and append to the history of each conversation you check below. Only check specific conversations you want to share — there is no switch to expose all conversations. Uncheck a conversation to revoke access.')}
                     </span>
-                  </label>
-                </li>
-              )
-            })}
-          </ul>
+                  </div>
+                )}
+                {group.items.length === 0 ? (
+                  <p className="rounded-xl bg-main px-3.5 py-2.5 text-[12px] text-ink-muted ring-1 ring-line/60">
+                    {tr('No Meta Muse conversations found yet. Open Meta Muse in BotArk, then refresh this list.')}
+                  </p>
+                ) : (
+                <ul className="flex flex-col divide-y divide-line/60 rounded-xl bg-main ring-1 ring-line/60">
+                  {group.items.map((option) => {
+                    const checked = allowedSet.has(option.id)
+                    const isSession = option.kind === 'session'
+                    const sessionMissing = isSession && missingSessionIds.has(option.id)
+                    const subtitle =
+                      option.kind === 'room'
+                        ? `${option.roomMode === 'manual' ? tr('Manual @') : tr('Auto')} · ${tr('{count} members', { count: option.memberCount ?? 0 })}`
+                        : sessionMissing
+                          ? `${option.accountLabel} · ${tr('Unavailable Meta Muse conversation (it may have been deleted); uncheck to remove it.')}`
+                          : isSession && option.sessionUpdatedAtMs
+                            ? `${option.accountLabel} · ${tr('Updated {time}', { time: formatSessionUpdatedAt(option.sessionUpdatedAtMs) })}`
+                            : option.accountLabel
+                    return (
+                      <li key={option.id} data-allowlist-target={option.id}>
+                        <label className="flex cursor-pointer items-start gap-3 px-3.5 py-2.5 hover:bg-hover/50">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={busy}
+                            onChange={() => toggleTarget(option)}
+                            className="mt-0.5 size-4 shrink-0 accent-accent-600"
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center gap-1.5">
+                              <span className="truncate text-[13px] font-medium text-ink">{option.name}</span>
+                              <span className="shrink-0 rounded-full bg-accent-600/10 px-1.5 py-0.5 text-[10px] font-medium text-accent-700">
+                                {targetPlatformBadge(option, tr)}
+                              </span>
+                              {isSession && (
+                                <span
+                                  data-dispatch-continue-badge="true"
+                                  className="shrink-0 rounded-full bg-status-attention/12 px-1.5 py-0.5 text-[10px] font-medium text-status-attention-ink"
+                                >
+                                  {tr('Continue')}
+                                </span>
+                              )}
+                            </span>
+                            <span className="block truncate text-[11.5px] text-ink-muted">
+                              {subtitle}
+                              {!isSession && option.description ? ` · ${option.description}` : ''}
+                            </span>
+                          </span>
+                        </label>
+                      </li>
+                    )
+                  })}
+                </ul>
+                )}
+              </div>
+            ))}
+          </div>
         )}
       </section>
 
@@ -604,9 +800,9 @@ export function DispatchMcpSettingsPanel() {
               </p>
             </div>
           </div>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void refreshMiniApps()}>
-            <RefreshCw />{tr('Refresh')}
-          </Button>
+          <IconButton label={tr('Refresh')} disabled={busy} onClick={() => void refreshMiniApps()}>
+            <RefreshCw />
+          </IconButton>
         </div>
 
         {miniApps.length === 0 ? (
@@ -695,17 +891,30 @@ export function DispatchMcpSettingsPanel() {
                           {tr('Re-approve')}
                         </Button>
                       )}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        aria-label={tr('Delete mini app {name}', { name: app.name })}
-                        onClick={() => void runOp({ op: 'deleteMiniApp', appId: app.id })}
-                        className="text-status-error hover:bg-status-error/8"
-                      >
-                        <Trash2 className="size-3.5" />
-                        {tr('Delete')}
-                      </Button>
+                      {confirmDeleteMiniAppId === app.id ? (
+                        <Button
+                          size="sm"
+                          variant="danger-confirm"
+                          disabled={busy}
+                          onBlur={() => setConfirmDeleteMiniAppId(null)}
+                          onClick={() => {
+                            setConfirmDeleteMiniAppId(null)
+                            void runOp({ op: 'deleteMiniApp', appId: app.id })
+                          }}
+                        >
+                          <Trash2 className="size-3.5" aria-hidden />
+                          {tr('Confirm delete')}
+                        </Button>
+                      ) : (
+                        <IconButton
+                          tone="danger"
+                          label={tr('Delete mini app {name}', { name: escapeMiniAppDisplayText(app.name) })}
+                          disabled={busy}
+                          onClick={() => setConfirmDeleteMiniAppId(app.id)}
+                        >
+                          <Trash2 />
+                        </IconButton>
+                      )}
                     </div>
                   </div>
                   {expanded && (
@@ -745,7 +954,7 @@ export function DispatchMcpSettingsPanel() {
             <div>
               <h3 className="text-[14px] font-semibold text-ink">{tr('Public tunnel & Cloudflare Access')}</h3>
               <p className="mt-0.5 max-w-[540px] text-[12.5px] text-ink-secondary">
-                {tr('Choose how external AI apps reach BotArk: local-only, a temporary trycloudflare.com URL, or your own domain via a named Cloudflare Tunnel.')}
+                {tr('Choose how external AI apps reach BotArk: local-only, a temporary trycloudflare.com URL, your own domain via a named Cloudflare Tunnel, or your tailnet via Tailscale.')}
               </p>
             </div>
           </div>
@@ -760,15 +969,51 @@ export function DispatchMcpSettingsPanel() {
           />
         </div>
 
+        {showLegacyTunnelNotice && (
+          <div
+            role="status"
+            data-legacy-tunnel-notice="true"
+            className="mt-3 flex items-start justify-between gap-2.5 rounded-xl border border-status-attention/30 bg-status-attention/8 px-3.5 py-2.5 text-[12px] text-ink-secondary"
+          >
+            <span>
+              {tr('Public Cloudflare quick tunnels are now opt-in. The connector now starts on 127.0.0.1 only — choose Expose via public Cloudflare tunnel if you still need a public URL.')}
+            </span>
+            <IconButton
+              label={tr('Dismiss')}
+              disabled={busy}
+              onClick={() => void runOp({ op: 'dismissLegacyTunnelNotice' })}
+            >
+              <X />
+            </IconButton>
+          </div>
+        )}
+
         {tunnelMode === 'off' && (
-          <p className="mt-3 rounded-xl bg-main px-3.5 py-2.5 text-[12px] text-ink-muted ring-1 ring-line/60">
-            {tr('Tunnel is off. Enabling the connector listens on 127.0.0.1 only; switching to Off immediately stops any running tunnel.')}
-          </p>
+          <div className="mt-3 flex flex-col gap-2.5 rounded-xl bg-main px-3.5 py-3 ring-1 ring-line/60">
+            <p className="text-[12px] text-ink-muted">
+              {tr('Tunnel is off. Enabling the connector listens on 127.0.0.1 only; switching to Off immediately stops any running tunnel.')}
+            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-line/60 pt-2.5">
+              <p className="min-w-0 flex-1 text-[11.5px] text-ink-muted">
+                {tr('Opens a temporary public https://….trycloudflare.com URL reachable from the internet. Requires a risk confirmation; Bearer token auth still applies.')}
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                data-expose-public-tunnel="true"
+                disabled={busy}
+                onClick={() => void runOp({ op: 'setTunnelMode', mode: 'quick' })}
+              >
+                <Globe className="size-3.5" />
+                {tr('Expose via public Cloudflare tunnel')}
+              </Button>
+            </div>
+          </div>
         )}
 
         {tunnelMode === 'quick' && (
           <p className="mt-3 rounded-xl bg-main px-3.5 py-2.5 text-[12px] text-ink-muted ring-1 ring-line/60">
-            {tr('Generates a new temporary https://….trycloudflare.com URL each time you enable the connector and auto-closes after 15 minutes of inactivity.')}
+            {tr('Public internet URL (https://….trycloudflare.com) protected by your Bearer token. Generates a new URL each time you enable the connector and auto-closes after 15 minutes of inactivity or when stopped.')}
           </p>
         )}
 
@@ -842,7 +1087,143 @@ export function DispatchMcpSettingsPanel() {
           </div>
         )}
 
-        {tunnelMode !== 'off' && (
+        {tunnelMode === 'tailscale' && (
+          <div className="mt-4 flex flex-col gap-3 rounded-xl bg-main p-3.5 ring-1 ring-line/60" data-tailscale-section="true">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                className="flex items-center gap-2"
+                data-tailscale-status={
+                  tailscaleStatus?.canBind && !tailscaleStatus.cliInstalled
+                    ? 'unverified'
+                    : (tailscaleStatus?.backendState ?? 'unknown')
+                }
+              >
+                <span
+                  className={cn(
+                    'size-2 shrink-0 rounded-full',
+                    tailscaleStatus?.canBind
+                      ? tailscaleStatus.cliInstalled
+                        ? 'bg-status-online'
+                        : 'bg-status-attention'
+                      : tailscaleStatus?.backendState === 'needs_login'
+                        ? 'bg-status-attention'
+                        : 'bg-status-error'
+                  )}
+                />
+                <span className="text-[12.5px] font-medium text-ink">
+                  {!tailscaleStatus || tailscaleStatus.backendState === 'not_installed'
+                    ? tr('Tailscale not detected. Install Tailscale and sign in to your tailnet.')
+                    : tailscaleStatus.backendState === 'needs_login'
+                      ? tr('Tailscale is installed but not signed in. Sign in to Tailscale to join your tailnet.')
+                      : !tailscaleStatus.canBind
+                        ? tr('Tailscale is not connected. Start Tailscale and connect to your tailnet.')
+                        : !tailscaleStatus.cliInstalled
+                          ? tr('100.64.0.0/10 interface detected (Tailscale CLI not found — unverified)')
+                          : tr('Connected to Tailscale · {ip}', { ip: tailscaleStatus.tailscaleIpv4 ?? '' })}
+                </span>
+                {tailscaleStatus?.canBind && (tailscaleStatus.dnsName || !tailscaleStatus.cliInstalled) && (
+                  <code className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-secondary ring-1 ring-line/60">
+                    {tailscaleStatus.dnsName ?? tailscaleStatus.tailscaleIpv4}
+                  </code>
+                )}
+              </div>
+              <IconButton
+                data-tailscale-refresh="true"
+                label={tr('Refresh')}
+                disabled={busy}
+                onClick={() => void runOp({ op: 'refreshTailscaleStatus' })}
+              >
+                <RefreshCw />
+              </IconButton>
+            </div>
+
+            <p className="text-[11.5px] text-ink-muted">
+              {tailscaleStatus?.tailscaleIpv4
+                ? tailscaleStatus.cliInstalled
+                  ? tr('Binds only your Tailscale IP ({ip}) and 127.0.0.1 — never 0.0.0.0 or a LAN address. Requests from outside loopback and 100.64.0.0/10 are rejected with HTTP 403.', { ip: tailscaleStatus.tailscaleIpv4 })
+                  : tr('Binds only the detected 100.64.0.0/10 IP ({ip}) and 127.0.0.1 — never 0.0.0.0 or a LAN address. Requests from outside loopback and 100.64.0.0/10 are rejected with HTTP 403.', { ip: tailscaleStatus.tailscaleIpv4 })
+                : tr('Binds only your detected Tailscale IP (100.64.0.0/10) and 127.0.0.1 — never 0.0.0.0 or a LAN address. Fails closed when Tailscale is disconnected.')}
+            </p>
+
+            {displayMcpUrl && (
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-ink-secondary">
+                  {tr('Tailnet MCP URL')}
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    data-tailscale-url-input="true"
+                    value={displayMcpUrl}
+                    aria-label={tr('Tailnet MCP URL')}
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 font-mono text-[12px] text-ink"
+                  />
+                  <IconButton
+                    data-tailscale-copy-url="true"
+                    label={copied === 'tailscale-url' ? tr('Copied') : tr('Copy')}
+                    onClick={() => copyText(displayMcpUrl, 'tailscale-url')}
+                  >
+                    {copied === 'tailscale-url' ? <Check className="text-status-online" /> : <Copy />}
+                  </IconButton>
+                </div>
+              </div>
+            )}
+
+            <div className="border-t border-line/60 pt-3">
+              <label className="flex cursor-pointer items-center gap-2.5 text-[12.5px] text-ink-secondary">
+                <input
+                  type="checkbox"
+                  data-tailscale-serve-toggle="true"
+                  checked={tailscaleServeEnabled}
+                  disabled={busy || (!tailscaleServeEnabled && !tailscaleStatus?.cliInstalled)}
+                  onChange={(event) => void saveTailscaleConfig({ serveHttps: event.target.checked })}
+                  className="size-4 shrink-0 accent-accent-600"
+                />
+                {tr('Use tailscale serve for HTTPS on your tailnet (requires Tailscale CLI)')}
+              </label>
+              {!tailscaleStatus?.cliInstalled && (
+                <p className="mt-1.5 text-[11.5px] text-ink-muted">
+                  {tr('Install the Tailscale CLI to enable HTTPS via tailscale serve, or use direct tailnet HTTP binding.')}
+                </p>
+              )}
+              {tailscaleServeEnabled && (
+                <div className="mt-2.5 flex flex-col gap-2">
+                  <div className="flex items-center gap-2">
+                    <label className="shrink-0 text-[12px] font-medium text-ink-secondary">
+                      {tr('Tailnet HTTPS port')}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      data-tailscale-port-input="true"
+                      value={tailscalePortDraft}
+                      disabled={busy}
+                      onChange={(event) => setTailscalePortDraft(event.target.value)}
+                      placeholder="443"
+                      aria-label={tr('Tailnet HTTPS port')}
+                      className="h-8 w-24 rounded-lg border border-line bg-surface px-2.5 font-mono text-[12px] text-ink"
+                    />
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-tailscale-save="true"
+                      disabled={busy || !tailscalePortDraft.trim()}
+                      onClick={() => void saveTailscaleConfig()}
+                    >
+                      {tr('Save Tailscale settings')}
+                    </Button>
+                  </div>
+                  <p className="text-[11.5px] text-ink-muted">
+                    {tr('BotArk runs tailscale serve --bg --https=<port> http://127.0.0.1:<port> and removes only its own rule on Stop, mode switch, or quit (never tailscale serve reset).')}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {(tunnelMode === 'quick' || tunnelMode === 'named' || accessEnabled) && (
           <div className="mt-4 border-t border-line/60 pt-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-2.5">
@@ -925,13 +1306,21 @@ export function DispatchMcpSettingsPanel() {
                 ? expiryText
                   ? tunnelMode === 'named'
                     ? tr('Named Cloudflare Tunnel is running. Auto-closes around {time} when idle.', { time: expiryText })
-                    : tr('Temporary HTTPS tunnel via cloudflared. Auto-closes around {time} when idle.', { time: expiryText })
+                    : tunnelMode === 'tailscale'
+                      ? tr('Tailscale tailnet connector is running. Auto-closes around {time} when idle.', { time: expiryText })
+                      : tunnelMode === 'off'
+                        ? tr('Local connector is running on 127.0.0.1 only (no public tunnel). Auto-closes around {time} when idle.', { time: expiryText })
+                        : tr('Temporary public HTTPS tunnel via cloudflared. Auto-closes around {time} when idle.', { time: expiryText })
                   : tr('Connector is running in persistent mode (no idle auto-shutdown). Only a SHA-256 hash of the token is stored on disk.')
                 : tunnelMode === 'named'
                   ? tr('Enable the connector to publish your named Cloudflare Tunnel endpoint. Only a SHA-256 hash of the token is stored on disk.')
-                  : tunnelMode === 'off'
-                    ? tr('Enable the connector to listen on loopback (127.0.0.1) without a public tunnel. Only a SHA-256 hash of the token is stored on disk.')
-                    : tr('Enable the connector to publish a temporary HTTPS MCP endpoint via cloudflared. Only a SHA-256 hash of the token is stored on disk.')}
+                  : tunnelMode === 'tailscale'
+                    ? tailscaleServeEnabled
+                      ? tr('Enable the connector to publish an HTTPS MCP endpoint on your Tailscale tailnet via tailscale serve. Only a SHA-256 hash of the token is stored on disk.')
+                      : tr('Enable the connector to bind to your Tailscale IP and 127.0.0.1 (tailnet only, never public internet). Only a SHA-256 hash of the token is stored on disk.')
+                    : tunnelMode === 'off'
+                      ? tr('Enable the connector to listen on loopback (127.0.0.1) without a public tunnel. Only a SHA-256 hash of the token is stored on disk.')
+                      : tr('Enable the connector to publish a temporary public HTTPS MCP endpoint via cloudflared. Only a SHA-256 hash of the token is stored on disk.')}
             </p>
           </div>
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => void runOp({ op: 'rotateToken' })}>
@@ -952,18 +1341,19 @@ export function DispatchMcpSettingsPanel() {
                 placeholder={tr('Enable the connector to generate a URL')}
                 className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-main px-3 font-mono text-[12px] text-ink"
               />
-              <Button
-                size="sm"
-                variant="secondary"
+              <IconButton
+                label={copied === 'url' ? tr('Copied') : tr('Copy')}
                 disabled={!displayMcpUrl}
                 onClick={() => displayMcpUrl && copyText(displayMcpUrl, 'url')}
               >
-                {copied === 'url' ? <Check /> : <Copy />}{copied === 'url' ? tr('Copied') : tr('Copy')}
-              </Button>
+                {copied === 'url' ? <Check className="text-status-online" /> : <Copy />}
+              </IconButton>
             </div>
             {!running && displayMcpUrl && (
               <p className="mt-1 text-[11.5px] text-ink-muted">
-                {tr('Configured named tunnel URL — click Enable connector to start serving traffic.')}
+                {tunnelMode === 'tailscale'
+                  ? tr('Configured Tailscale HTTPS URL — click Enable connector to start serving traffic on your tailnet.')
+                  : tr('Configured named tunnel URL — click Enable connector to start serving traffic.')}
               </p>
             )}
           </div>
@@ -980,12 +1370,20 @@ export function DispatchMcpSettingsPanel() {
               />
               {token ? (
                 <>
-                  <Button size="sm" variant="ghost" onClick={() => setShowToken((v) => !v)} aria-label={tr('Toggle token visibility')}>
-                    <Eye />
-                  </Button>
-                  <Button size="sm" variant="secondary" onClick={() => copyText(token, 'token')}>
-                    {copied === 'token' ? <Check /> : <Copy />}{copied === 'token' ? tr('Copied') : tr('Copy')}
-                  </Button>
+                  <IconButton
+                    label={tr('Toggle token visibility')}
+                    active={showToken}
+                    aria-pressed={showToken}
+                    onClick={() => setShowToken((v) => !v)}
+                  >
+                    {showToken ? <EyeOff /> : <Eye />}
+                  </IconButton>
+                  <IconButton
+                    label={copied === 'token' ? tr('Copied') : tr('Copy')}
+                    onClick={() => copyText(token, 'token')}
+                  >
+                    {copied === 'token' ? <Check className="text-status-online" /> : <Copy />}
+                  </IconButton>
                 </>
               ) : state?.config.hasToken ? (
                 <Button size="sm" variant="secondary" disabled={busy} onClick={() => void runOp({ op: 'revealToken' })}>
@@ -1019,13 +1417,15 @@ export function DispatchMcpSettingsPanel() {
                     {tr('Copy “{label}” now — it will not be shown again', { label: issuedToken.label })}
                   </span>
                   <div className="flex items-center gap-1">
-                    <Button size="sm" variant="secondary" onClick={() => copyText(issuedToken.token, 'issued-token')}>
-                      {copied === 'issued-token' ? <Check /> : <Copy />}
-                      {copied === 'issued-token' ? tr('Copied') : tr('Copy')}
-                    </Button>
-                    <Button size="sm" variant="ghost" aria-label={tr('Dismiss')} onClick={() => setIssuedToken(undefined)}>
+                    <IconButton
+                      label={copied === 'issued-token' ? tr('Copied') : tr('Copy')}
+                      onClick={() => copyText(issuedToken.token, 'issued-token')}
+                    >
+                      {copied === 'issued-token' ? <Check className="text-status-online" /> : <Copy />}
+                    </IconButton>
+                    <IconButton label={tr('Dismiss')} onClick={() => setIssuedToken(undefined)}>
                       <X />
-                    </Button>
+                    </IconButton>
                   </div>
                 </div>
                 <code className="mt-2 block break-all rounded-lg bg-main px-2.5 py-1.5 font-mono text-[12px] text-ink select-all">
@@ -1074,7 +1474,7 @@ export function DispatchMcpSettingsPanel() {
                             : 'bg-surface text-ink-muted ring-1 ring-line hover:text-ink'
                         )}
                       >
-                        {opt.name}
+                        {opt.kind === 'session' ? `${opt.name} · ${tr('Continue')}` : opt.name}
                       </button>
                     )
                   })}
@@ -1129,8 +1529,8 @@ export function DispatchMcpSettingsPanel() {
                         </div>
                         <span className="mt-0.5 block truncate text-[11px] text-ink-muted">
                           {item.kind === 'env'
-                            ? tr('All allowed agents · from environment')
-                            : tr('{count} agents in scope', { count: item.allowedTargets.length })}
+                            ? tr('All allowed targets · from environment')
+                            : tr('{count} targets in scope', { count: item.allowedTargets.length })}
                           {item.allowedMiniApps !== undefined
                             ? ` · ${tr('{count} mini apps in scope', { count: item.allowedMiniApps.length })}`
                             : ''}
@@ -1169,9 +1569,9 @@ export function DispatchMcpSettingsPanel() {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runOp({ op: 'listAuditLog' })}>
-              <RefreshCw />{tr('Refresh')}
-            </Button>
+            <IconButton label={tr('Refresh')} disabled={busy} onClick={() => void runOp({ op: 'listAuditLog' })}>
+              <RefreshCw />
+            </IconButton>
             <Button size="sm" variant="ghost" disabled={busy || auditLog.length === 0} onClick={() => void runOp({ op: 'clearAuditLog' })}>
               {tr('Clear')}
             </Button>
@@ -1198,6 +1598,19 @@ export function DispatchMcpSettingsPanel() {
                   )}
                   <code className="rounded bg-sunken px-1.5 py-0.5 font-mono text-[11px] text-ink-secondary">{entry.tool}</code>
                   <span className="text-ink-muted">{categoryLabel(entry.category, tr)}</span>
+                  {entry.targetMode && (
+                    <span
+                      data-audit-target-mode={entry.targetMode}
+                      className={cn(
+                        'rounded-full px-1.5 py-0.5 text-[10.5px] font-medium',
+                        entry.targetMode === 'continue'
+                          ? 'bg-status-attention/12 text-status-attention-ink'
+                          : 'bg-sunken text-ink-muted'
+                      )}
+                    >
+                      {entry.targetMode === 'continue' ? tr('Continue') : tr('Fresh')}
+                    </span>
+                  )}
                   <span className={cn('ml-auto rounded-full px-2 py-0.5 text-[10.5px] font-medium', decisionBadgeClass(entry.decision))}>
                     {decisionBadgeLabel(entry.decision, tr)}
                   </span>
@@ -1218,7 +1631,7 @@ export function DispatchMcpSettingsPanel() {
       <section className="rounded-2xl border border-line/70 bg-surface p-5 shadow-soft">
         <h3 className="text-[14px] font-semibold text-ink">{tr('Connect from ChatGPT / Dot')}</h3>
         <ol className="mt-2.5 list-decimal space-y-1.5 pl-5 text-[12.5px] leading-relaxed text-ink-secondary">
-          <li>{tr('Check the Grok Bot agents above and click Enable connector (requires cloudflared, e.g. `brew install cloudflared` on macOS, `winget install --id Cloudflare.cloudflared` on Windows, or official apt/.deb/.rpm packages or binary on Linux).')}</li>
+          <li>{tr('Check the bots and rooms above. By default the connector listens on 127.0.0.1 only; for ChatGPT / Dot cloud access, explicitly choose Expose via public Cloudflare tunnel, Named domain (requires cloudflared, e.g. `brew install cloudflared` on macOS, `winget install --id Cloudflare.cloudflared` on Windows, or official apt/.deb/.rpm packages or binary on Linux), or Tailscale, then click Enable connector.')}</li>
           <li>{tr('In ChatGPT / Dot, open Settings → Connectors → Advanced / Developer mode, choose Add MCP server (custom connector), and paste the HTTPS MCP URL above.')}</li>
           <li>{tr('Set authentication to Bearer token (Authorization header) and paste the access token above.')}</li>
           <li>{tr('Start a private Dot chat and ask naturally, for example: "Use my Link research agent to summarize today’s AI news." Dot will call list_agents, delegate_task, and get_task_result for you.')}</li>
@@ -1227,10 +1640,12 @@ export function DispatchMcpSettingsPanel() {
         <div className="mt-4 rounded-xl bg-main p-3.5 ring-1 ring-line/60">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[12px] font-medium text-ink">{tr('Suggested Dot instruction')}</span>
-            <Button size="sm" variant="ghost" onClick={() => copyText(DISPATCH_DOT_INSTRUCTION, 'instruction')}>
-              {copied === 'instruction' ? <Check /> : <Copy />}
-              {copied === 'instruction' ? tr('Copied') : tr('Copy')}
-            </Button>
+            <IconButton
+              label={copied === 'instruction' ? tr('Copied') : tr('Copy')}
+              onClick={() => copyText(DISPATCH_DOT_INSTRUCTION, 'instruction')}
+            >
+              {copied === 'instruction' ? <Check className="text-status-online" /> : <Copy />}
+            </IconButton>
           </div>
           <p className="mt-1.5 font-mono text-[12px] leading-relaxed text-ink-secondary">{DISPATCH_DOT_INSTRUCTION}</p>
         </div>

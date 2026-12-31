@@ -391,10 +391,10 @@ class SyncProtocolTest {
 
     @Test
     fun roomEligibilityAndValidationFollowDesktopRules() {
-        // Mirrors desktop supportsCollabRooms: Orca and Today are 1-1 only.
+        // Mirrors desktop supportsCollabRooms: only Today is 1-1 only.
         PlatformId.entries.forEach { platform ->
             assertEquals(
-                platform != PlatformId.ORCA && platform != PlatformId.TODAY,
+                platform != PlatformId.TODAY,
                 platform.supportsCollabRooms
             )
         }
@@ -424,7 +424,7 @@ class SyncProtocolTest {
             desktopCapabilities = setOf(MOBILE_CAP_ROOM_CREATE)
         )
         assertTrue(connectedState.canCreateRooms)
-        assertEquals(listOf("bot_grok", "bot_muse"), connectedState.eligibleRoomBots.map { it.id })
+        assertEquals(listOf("bot_grok", "bot_muse", "bot_orca"), connectedState.eligibleRoomBots.map { it.id })
         assertFalse(connectedState.copy(desktopCapabilities = emptySet()).canCreateRooms)
         assertFalse(
             connectedState.copy(connectionState = BridgeConnectionState.Offline("Mac")).canCreateRooms
@@ -785,7 +785,7 @@ class SyncProtocolTest {
         assertTrue(PlatformId.GEMINI.supportsCollabRooms)
         assertTrue(PlatformId.GEMINI_WEB.supportsCollabRooms)
         assertFalse(PlatformId.TODAY.supportsCollabRooms)
-        assertFalse(PlatformId.ORCA.supportsCollabRooms)
+        assertTrue(PlatformId.ORCA.supportsCollabRooms)
         assertEquals("https://chat.qwen.ai", PlatformId.QWEN.defaultHomeUrl)
         assertEquals("https://www.doubao.com", PlatformId.DOUBAO.defaultHomeUrl)
         // Extended platforms are desktop-synced; they do not enter the phone-side standalone picker.

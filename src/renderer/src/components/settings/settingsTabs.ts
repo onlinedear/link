@@ -25,7 +25,8 @@ export const PLATFORM_SETTINGS_ENTRIES = [
   { id: 'claude-code', tab: 'claude-code-accounts', desc: 'Local CLI · ACP adapter' },
   { id: 'openclaw', tab: 'openclaw-accounts', desc: 'Gateway · ACP bridge' },
   { id: 'today', tab: 'today-accounts', desc: 'Today personal agent' },
-  { id: 'rooter', tab: 'rooter-accounts', desc: 'McDonald’s China AI · BOSS SSO' }
+  { id: 'rooter', tab: 'rooter-accounts', desc: 'McDonald’s China AI · BOSS SSO' },
+  { id: 'fo', tab: 'fo-accounts', desc: 'Fo by Wajo · MCP' }
 ] as const satisfies readonly PlatformSettingsEntry[]
 
 export const PLATFORM_SETTINGS_TABS = PLATFORM_SETTINGS_ENTRIES.map((entry) => entry.tab)

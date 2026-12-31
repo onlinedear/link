@@ -3,7 +3,7 @@
  * account, report stats, merge back on Finish, and clean up. Tasks are stored in
  * userData/link-tasks.json. Plan: docs/plans/task-worktrees-kanban.md.
  */
-import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, ipcMain } from 'electron'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -22,6 +22,7 @@ import {
 import { createTaskAccount, isAcpAccountBusy, removeTaskAccount } from '../acp/acpIpc'
 import { getAcpAccount } from '../acp/acpStore'
 import { getAcpPreset } from '../acp/acpPresets'
+import { assertPrimaryWindowSender } from '../ipcSenderGuard'
 import { writeJsonAtomic } from '../jsonFile'
 import {
   addWorktree,
@@ -214,13 +215,9 @@ async function discard(taskId: string): Promise<TaskResult<LinkTask>> {
 }
 
 export function registerTaskIpc(getWindow: () => BrowserWindow | null): void {
-  const trusted = (event: IpcMainInvokeEvent) => {
-    const win = getWindow()
-    if (!win || win.isDestroyed() || event.sender !== win.webContents) throw new Error('Untrusted sender')
-  }
-  ipcMain.handle(TASK_CHANNELS.list, (event) => { trusted(event); return load() })
-  ipcMain.handle(TASK_CHANNELS.create, (event, req: CreateTaskRequest) => { trusted(event); return create(req ?? ({} as CreateTaskRequest)) })
-  ipcMain.handle(TASK_CHANNELS.stats, (event, id: string) => { trusted(event); return stats(String(id)) })
-  ipcMain.handle(TASK_CHANNELS.finish, (event, id: string) => { trusted(event); return finish(String(id)) })
-  ipcMain.handle(TASK_CHANNELS.discard, (event, id: string) => { trusted(event); return discard(String(id)) })
+  ipcMain.handle(TASK_CHANNELS.list, (event) => { assertPrimaryWindowSender(event, getWindow); return load() })
+  ipcMain.handle(TASK_CHANNELS.create, (event, req: CreateTaskRequest) => { assertPrimaryWindowSender(event, getWindow); return create(req ?? ({} as CreateTaskRequest)) })
+  ipcMain.handle(TASK_CHANNELS.stats, (event, id: string) => { assertPrimaryWindowSender(event, getWindow); return stats(String(id)) })
+  ipcMain.handle(TASK_CHANNELS.finish, (event, id: string) => { assertPrimaryWindowSender(event, getWindow); return finish(String(id)) })
+  ipcMain.handle(TASK_CHANNELS.discard, (event, id: string) => { assertPrimaryWindowSender(event, getWindow); return discard(String(id)) })
 }

@@ -45,7 +45,8 @@ const LOGIN_CTA_LABEL: Record<PlatformId, string> = {
   'claude-code': 'Configure Claude Code connection',
   openclaw: 'Configure OpenClaw gateway connection',
   today: 'Sign in with Today',
-  rooter: 'Sign in with Rooter'
+  rooter: 'Sign in with Rooter',
+  fo: 'Connect Fo'
 }
 
 // Raw English keys translated at render time (ui/Status.tsx's STATUS_LABEL freezes the startup locale).
@@ -123,6 +124,9 @@ export function AccountList({ bot, accounts }: AccountListProps) {
         return
       case 'rooter':
         return useBotStore.getState().openRooterLogin(account.id)
+      case 'fo':
+        useBotStore.getState().setSettingsOpen(true, 'fo-accounts')
+        return
     }
   }
 

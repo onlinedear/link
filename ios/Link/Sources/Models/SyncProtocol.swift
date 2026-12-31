@@ -101,7 +101,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 
     public var supportsCollabRooms: Bool {
-        self != .orca && self != .today
+        self != .today
     }
 
     /// Agents that run on the paired computer (Orca, and Kiro CLI / Claude Code

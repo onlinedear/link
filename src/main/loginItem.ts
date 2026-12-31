@@ -2,6 +2,7 @@ import { app, ipcMain, type BrowserWindow } from 'electron'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { LOGIN_HIDDEN_ARG, LOGIN_ITEM_CHANNELS, type LoginItemSettings, type LoginItemState } from '@shared/loginItem'
+import { assertPrimaryWindowSender } from './ipcSenderGuard'
 import { writeJsonAtomic } from './jsonFile'
 
 /**
@@ -51,16 +52,12 @@ export function launchedHiddenAtLogin(): boolean {
 }
 
 export function registerLoginItemIpc(getWindow: () => BrowserWindow | null): void {
-  const trusted = (sender: Electron.WebContents) => {
-    const win = getWindow()
-    if (!win || win.isDestroyed() || sender !== win.webContents) throw new Error('Untrusted sender')
-  }
   ipcMain.handle(LOGIN_ITEM_CHANNELS.getState, (event) => {
-    trusted(event.sender)
+    assertPrimaryWindowSender(event, getWindow)
     return state()
   })
   ipcMain.handle(LOGIN_ITEM_CHANNELS.setSettings, (event, patch: unknown) => {
-    trusted(event.sender)
+    assertPrimaryWindowSender(event, getWindow)
     const next = patch && typeof patch === 'object' ? (patch as Partial<LoginItemSettings>) : {}
     if (typeof next.startHidden === 'boolean') writeJsonAtomic(file(), { startHidden: next.startHidden }, 0o600)
     if (typeof next.openAtLogin === 'boolean' && supported()) {

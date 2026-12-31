@@ -1,8 +1,8 @@
 import { desktopCopy, desktopNotice, useDesktopLocale } from '@/lib/desktopCopy'
 import { useCallback, useEffect, useState } from 'react'
 import QRCode from 'qrcode'
-import { isLinkMobileRelayConfig, type MobileSyncStateView } from '@shared/mobileSync'
-import { Check, Copy, Power, RefreshCw, Trash2 } from 'lucide-react'
+import { didBindModeDropConnectedDevice, isLinkMobileRelayConfig, type MobileSyncBindMode, type MobileSyncStateView } from '@shared/mobileSync'
+import { AlertTriangle, Check, Copy, Power, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 import {
   ArkExportDocSvg,
   ArkMobileLinkSvg,
@@ -11,9 +11,11 @@ import {
 } from '@/components/ui/ArkGlyphs'
 import { Button } from '@/components/ui/Button'
 import { SwitchPill } from '@/components/ui/Controls'
+import { IconButton } from '@/components/ui/IconButton'
 import { getBridge } from '@/lib/bridge'
 import { cn } from '@/lib/cn'
 import { useBotStore } from '@/store/botStore'
+import { t } from '@/lib/i18n'
 
 function formatTime(ms: number): string {
   try {
@@ -36,6 +38,8 @@ export function MobileSyncSettingsPanel() {
     fingerprint: string
   } | null>(null)
   const [error, setError] = useState<string>()
+  const [bindModeNotice, setBindModeNotice] = useState<string>()
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null)
 
   const loadState = useCallback(async () => {
     const sync = getBridge()?.mobileSync
@@ -99,6 +103,33 @@ export function MobileSyncSettingsPanel() {
     setBusy(true)
     try {
       setState(await sync.rotatePairing())
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleBindModeChange = async (mode: MobileSyncBindMode) => {
+    const sync = getBridge()?.mobileSync
+    if (!sync) return
+    const previousMode = state?.bindMode
+    const previousDevices = state?.devices ?? []
+    setBusy(true)
+    setError(undefined)
+    try {
+      const next = await sync.setBindMode(mode)
+      setState(next)
+      setBindModeNotice(
+        previousMode &&
+          previousMode !== next.bindMode &&
+          didBindModeDropConnectedDevice(previousDevices, next.devices)
+          ? desktopCopy(
+              "已切换网络访问范围，不在允许网络内的设备已断开连接。",
+              "Network access updated. Devices on disallowed networks were disconnected."
+            )
+          : undefined
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
@@ -168,6 +199,118 @@ export function MobileSyncSettingsPanel() {
         </div>
       )}
 
+      {/* Network Bind Mode */}
+      {state && (
+        <div className="flex flex-col gap-3 rounded-2xl border border-line/70 bg-surface p-4 shadow-soft">
+          <div>
+            <h3 className="flex items-center gap-1.5 text-[13.5px] font-semibold text-ink">
+              <ArkShieldVaultSvg className="size-4 text-ink-secondary" />
+              {desktopCopy("网络访问范围", "Network access")}
+            </h3>
+            <p className="mt-0.5 text-[12px] text-ink-secondary">{desktopCopy("选择哪些网络可以连接到此电脑上的移动端同步桥。", "Choose which networks can connect to the Mobile Sync bridge on this computer.")}</p>
+          </div>
+
+          {state.recommendTailscaleBind && (
+            <div className="flex flex-col gap-2.5 rounded-xl border border-status-attention/35 bg-status-attention/10 px-3.5 py-3">
+              <div className="flex items-start gap-2">
+                <ShieldCheck className="mt-0.5 size-4 shrink-0 text-status-attention-ink" />
+                <div className="min-w-0">
+                  <p className="text-[12.5px] font-medium text-ink">{desktopCopy("安全建议：切换为仅 Tailscale 与本机", "Security tip: switch to Tailscale and localhost only")}</p>
+                  <p className="mt-0.5 text-[11.5px] leading-[17px] text-ink-secondary">{desktopCopy("升级后仍保留「所有网络」，以免已配对的局域网设备断开。如果这台电脑使用 Tailscale，建议切换为仅 Tailscale 与本机。", "All networks is kept after the upgrade so your already-paired LAN devices stay connected. If this computer uses Tailscale, switching to Tailscale and localhost only is safer.")}</p>
+                  {!state.tailscaleDetected && (
+                    <p className="mt-1 text-[11.5px] text-status-attention-ink">{desktopCopy("尚未检测到 Tailscale 网卡，安装并启动 Tailscale 后即可切换。", "No Tailscale interface detected yet. Install and start Tailscale to switch.")}</p>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {state.tailscaleDetected && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={busy}
+                    onClick={() => void handleBindModeChange('tailscale-localhost')}
+                  >{desktopCopy("切换为仅 Tailscale", "Switch to Tailscale only")}</Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => void handleBindModeChange(state.bindMode)}
+                >{desktopCopy("暂不切换", "Not now")}</Button>
+              </div>
+            </div>
+          )}
+
+          <div
+            role="radiogroup"
+            aria-label={desktopCopy("网络访问范围", "Network access")}
+            className="grid gap-2 md:grid-cols-2"
+          >
+            {([
+              {
+                id: 'tailscale-localhost' as const,
+                title: desktopCopy("仅 Tailscale 与本机（推荐）", "Tailscale and localhost only (recommended)"),
+                description: desktopCopy(
+                  "仅接受来自本机和 Tailscale 设备的连接，配对码也只公布这些地址。Tailscale 流量由 WireGuard 端到端加密。",
+                  "Accept connections only from this computer and your Tailscale devices, and advertise only those addresses in the pairing code. Tailscale traffic is encrypted end to end with WireGuard."
+                )
+              },
+              {
+                id: 'all' as const,
+                title: desktopCopy("所有网络（局域网、热点、Tailscale）", "All networks (LAN, hotspot, Tailscale)"),
+                description: desktopCopy(
+                  "接受来自任意网卡的连接。普通局域网没有传输加密，安全性依赖配对令牌与本地网络可信度。",
+                  "Accept connections from any network interface. Plain LAN traffic is not encrypted in transit and relies on the pairing token plus your trust in the local network."
+                )
+              }
+            ]).map((option) => {
+              const selected = state.bindMode === option.id
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={busy}
+                  onClick={() => {
+                    if (!selected) void handleBindModeChange(option.id)
+                  }}
+                  className={cn(
+                    'press flex h-full w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors disabled:opacity-60',
+                    selected
+                      ? 'border-accent-600 bg-accent-50'
+                      : 'border-line bg-main hover:border-line-strong hover:bg-hover'
+                  )}
+                >
+                  <span
+                    aria-hidden
+                    className={cn(
+                      'mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border',
+                      selected ? 'border-accent-600 bg-accent-600 text-white' : 'border-line-strong bg-surface'
+                    )}
+                  >
+                    {selected && <Check className="size-2.5" />}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-[12.5px] font-medium text-ink">{option.title}</span>
+                    <span className="mt-0.5 block text-[11.5px] leading-[16px] text-ink-secondary">{option.description}</span>
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+
+          {state.bindMode === 'tailscale-localhost' && !state.tailscaleDetected && (
+            <div className="flex items-start gap-2 rounded-xl border border-status-attention/35 bg-status-attention/10 px-3 py-2 text-[12px] text-status-attention-ink">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+              <span>{desktopCopy("未检测到 Tailscale 网卡——只有这台电脑可以连接。请启动 Tailscale，或切换到「所有网络」以通过普通局域网配对。", "No Tailscale interface detected — only this computer can connect. Start Tailscale, or switch to All networks to pair over plain LAN.")}</span>
+            </div>
+          )}
+
+          {bindModeNotice && <p className="text-[11.5px] text-ink-secondary">{bindModeNotice}</p>}
+        </div>
+      )}
+
       {/* Sculpted QR Pairing Stage */}
       <div className="grid gap-5 rounded-2xl border border-line/70 bg-surface p-5 shadow-soft md:grid-cols-[248px_1fr]">
         <div className="flex flex-col items-center justify-center rounded-2xl bg-main p-4 ring-1 ring-line/60">
@@ -228,7 +371,11 @@ export function MobileSyncSettingsPanel() {
 
             {state?.running && state.hosts.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-main px-3 py-2 ring-1 ring-line/50">
-                <span className="mr-1 text-[11px] text-ink-muted">{desktopCopy("局域网地址", "Local network address")}</span>
+                <span className="mr-1 text-[11px] text-ink-muted">
+                  {state.bindMode === 'tailscale-localhost'
+                    ? desktopCopy("Tailscale / 本机地址", "Tailscale / localhost address")
+                    : desktopCopy("局域网地址", "Local network address")}
+                </span>
                 {state.hosts.map((ip) => (
                   <span
                     key={ip}
@@ -256,17 +403,16 @@ export function MobileSyncSettingsPanel() {
           <div className="flex flex-wrap items-center gap-2">
             {state?.running && (
               <>
-                <Button size="sm" variant="secondary" disabled={busy} onClick={() => void handleRotate()}>
-                  <RefreshCw className="size-3.5" />{desktopCopy("轮换二维码", "Refresh QR code")}</Button>
+                <IconButton label={t('Refresh QR code')} disabled={busy} onClick={() => void handleRotate()}>
+                  <RefreshCw />
+                </IconButton>
                 {state.pairUri && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
+                  <IconButton
+                    label={copiedKey === 'uri' ? t('Copied') : t('Copy pairing link')}
                     onClick={() => copyText(state.pairUri!, 'uri')}
                   >
-                    {copiedKey === 'uri' ? <Check className="size-3.5 text-status-online" /> : <Copy className="size-3.5" />}
-                    {copiedKey === 'uri' ? desktopCopy("已复制链接", "Link copied") : desktopCopy("复制配对链接", "Copy pairing link")}
-                  </Button>
+                    {copiedKey === 'uri' ? <Check className="text-status-online" /> : <Copy />}
+                  </IconButton>
                 )}
               </>
             )}
@@ -301,14 +447,12 @@ export function MobileSyncSettingsPanel() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="font-semibold text-status-online-ink">{desktopCopy("同步包已生成 · 指纹 ", "Sync package created · Fingerprint: ")}{exportedBundle.fingerprint}
             </p>
-            <Button
-              size="sm"
-              variant="secondary"
+            <IconButton
+              label={copiedKey === 'bundle' ? t('Copied') : t('Copy one-time key')}
               onClick={() => copyText(exportedBundle.transferKey, 'bundle')}
             >
-              {copiedKey === 'bundle' ? <Check className="size-3.5 text-status-online" /> : <Copy className="size-3.5" />}
-              {copiedKey === 'bundle' ? desktopCopy("已复制密钥", "Key copied") : desktopCopy("复制一次性密钥", "Copy one-time key")}
-            </Button>
+              {copiedKey === 'bundle' ? <Check className="text-status-online" /> : <Copy />}
+            </IconButton>
           </div>
           <p className="mt-1 break-all font-mono text-[11px] text-ink-secondary">{exportedBundle.filePath}</p>
         </div>
@@ -359,14 +503,28 @@ export function MobileSyncSettingsPanel() {
                       </p>
                     </div>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void handleRevoke(dev.deviceId)}
-                    title={desktopCopy("移除授权", "Revoke access")}
-                  >
-                    <Trash2 className="size-3.5 text-status-error" />
-                  </Button>
+                  {confirmRevokeId === dev.deviceId ? (
+                    <Button
+                      size="sm"
+                      variant="danger-confirm"
+                      onBlur={() => setConfirmRevokeId(null)}
+                      onClick={() => {
+                        setConfirmRevokeId(null)
+                        void handleRevoke(dev.deviceId)
+                      }}
+                    >
+                      <Trash2 className="size-3.5" aria-hidden />
+                      {t('Confirm delete')}
+                    </Button>
+                  ) : (
+                    <IconButton
+                      tone="danger"
+                      label={t('Revoke access')}
+                      onClick={() => setConfirmRevokeId(dev.deviceId)}
+                    >
+                      <Trash2 />
+                    </IconButton>
+                  )}
                 </li>
               ))}
             </ul>

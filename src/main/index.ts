@@ -1,11 +1,13 @@
 import { DISPLAY_LOCALE_CHANNEL } from '@shared/displayLocale'
 import { getNativeDisplayLocale, setNativeDisplayLocale } from './nativeDisplayCopy'
+import { isPrimaryWindowSender } from './ipcSenderGuard'
 import { registerSlackIpc, stopSlack } from './slack/slackIpc'
 import { isWecomConnected, registerWecomIpc, stopWecom } from './wecom/wecomIpc'
 import { registerWorkspaceIpc, stopWorkspaces } from './mcp/hub'
 import { registerWorkspacePortalIpc, stopWorkspacePortals } from './mcp/workspacePortal'
+import { registerProjectsIpc } from './projects/projectIpc'
 import { disposeCredentialBroker, registerCredentialVaultIpc } from './credentials/credentialIpc'
-import { maybeStartDispatchConnectorFromEnv, registerDispatchMcpIpc, stopDispatchConnector } from './mcp/dispatchIpc'
+import { maybeStartDispatchConnectorFromEnv, registerDispatchMcpIpc, setDispatchConnectorStateListener, stopDispatchConnector } from './mcp/dispatchIpc'
 import { join } from 'node:path'
 import { app, autoUpdater, BrowserWindow, ipcMain, Menu, shell } from 'electron'
 import { SETTINGS_MENU_CHANNEL } from '@shared/settingsMenu'
@@ -40,14 +42,29 @@ import { registerArtifactProtocol, registerArtifactScheme } from './artifactProt
 import { registerTaskIpc } from './tasks/taskIpc'
 import { cancelAllDsBotRuns } from './dsbot/dsBotClient'
 import { autoStartMobileSyncServer, registerMobileSyncIpc, stopMobileSyncServer } from './mobileSync/mobileSyncIpc'
+import { defaultMobileSyncEnabledPath, readMobileSyncPrefs } from './mobileSync/mobileSyncPrefs'
 import { registerPeerSyncIpc, stopPeerSync } from './peersync/ipc'
+import {
+  createPeerInviteDeepLinkRouter,
+  isPeerInviteSchemeUrl,
+  registerPeerInviteDeepLinkIpc,
+  registerPeerInviteProtocol
+} from './peersync/deepLink'
+import { PEER_SYNC_CHANNELS } from '@shared/peerSync'
 import { registerTodayIpc } from './today/todayIpc'
 import { registerRooterIpc } from './rooter/rooterIpc'
 import { hasActiveRooterTurns } from './rooter/rooterClient'
+import { registerFoIpc } from './fo/foIpc'
 import { registerTranscriptExportIpc } from './transcriptExportIpc'
 import { clearNotificationBadge, registerNotificationsIpc } from './notifications/notificationsIpc'
+import { registerMuseNotificationPortraits } from './muse/notificationPortrait'
 import { notifyOutboxRendererUnavailable, registerOutboxIpc } from './outbox/outboxIpc'
 import { registerPromptTemplatesIpc } from './promptTemplates/promptTemplatesIpc'
+import { TRAY_OPEN_DECISION_INBOX_CHANNEL } from '@shared/tray'
+import { decideCloseAction } from './tray/trayLogic'
+import { createDesktopTray, registerTrayIpc } from './tray/trayIpc'
+import type { DesktopTrayManager } from './tray/trayManager'
+import { registerSidebarVisibilityIpc } from './sidebarVisibility/sidebarVisibilityIpc'
 import {
   notifySchedulesRendererUnavailable,
   registerSchedulesIpc,
@@ -62,6 +79,7 @@ import { getAppWindowIcon } from './appIcon'
 import { resolveUserDataDir } from './portableDataDir'
 import { dispatchLinkDeepLink, registerLinkDeepLinkIpc, registerLinkDeepLinkProtocol } from './linkDeepLink'
 import { findLinkDeepLinkArg, isLinkDeepLink } from '@shared/linkDeepLink'
+import { startTrafficReport } from './muse-native/traffic'
 
 try {
   app.commandLine?.appendSwitch?.('disable-blink-features', 'AutomationControlled')
@@ -73,33 +91,102 @@ const isMac = process.platform === 'darwin'
 let mainWindow: BrowserWindow | null = null
 let quitting = false
 let readyForDeepLinks = false
+let startHiddenInTray = false
+let trayManager: DesktopTrayManager | null = null
 const pendingCueCallbacks: string[] = []
 const settingsRequests = createSettingsRequestQueue(() => {
   if (!mainWindow || mainWindow.isDestroyed()) return
   mainWindow.webContents.send(SETTINGS_MENU_CHANNEL.open)
 })
+const decisionInboxRequests = createSettingsRequestQueue(() => {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
+  mainWindow.webContents.send(TRAY_OPEN_DECISION_INBOX_CHANNEL)
+})
+const peerInviteLinks = createPeerInviteDeepLinkRouter({
+  canActivate: () => readyForDeepLinks && !quitting,
+  onActivate: () => {
+    revealMainWindow()
+  },
+  send: (invite) => {
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return false
+    try {
+      mainWindow.webContents.send(PEER_SYNC_CHANNELS.inviteLink, invite)
+      return true
+    } catch {
+      return false
+    }
+  },
+  // Never log the URL itself: a peer invite carries the pairing secret.
+  onIgnored: (reason) => {
+    console.info(`[peersync] ignored ${reason} botark:// link`)
+  }
+})
+
+/** Restore the Dock icon (if hidden), recreate the window if needed, and bring it to the front. */
+function revealMainWindow(): BrowserWindow {
+  startHiddenInTray = false
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = createMainWindow()
+    peerInviteLinks.markWindowReady()
+  }
+  const win = mainWindow
+  const show = (): void => {
+    if (win.isDestroyed()) return
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    trayManager?.onWindowShown()
+  }
+  if (trayManager?.isDockHidden()) {
+    void trayManager.ensureDockVisible().finally(show)
+  } else {
+    show()
+  }
+  return win
+}
+
+function hideMainWindowToTray(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (mainWindow.isFullScreen()) {
+    mainWindow.once('leave-full-screen', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      mainWindow.hide()
+      trayManager?.onWindowHiddenToTray()
+    })
+    mainWindow.setFullScreen(false)
+    return
+  }
+  mainWindow.hide()
+  trayManager?.onWindowHiddenToTray()
+}
+
+function readRememberedMobileSyncEnabled(): boolean {
+  try {
+    return readMobileSyncPrefs(defaultMobileSyncEnabledPath(app.getPath('userData'))).enabled
+  } catch {
+    return false
+  }
+}
 
 function updateSettingsMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(settingsMenuTemplate(app.getName(), () => {
     if (quitting) return
-    if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow()
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
+    revealMainWindow()
     settingsRequests.request()
   }, getNativeDisplayLocale())))
 }
 
 function registerDisplayIpc(): void {
   ipcMain.on(DISPLAY_LOCALE_CHANNEL, (event, locale: unknown) => {
-    const contents = mainWindow?.webContents
-    if (!contents || !event.senderFrame || event.sender !== contents || event.senderFrame !== contents.mainFrame) return
-    if (setNativeDisplayLocale(locale) && isMac) updateSettingsMenu()
+    if (!isPrimaryWindowSender(event, () => mainWindow)) return
+    if (setNativeDisplayLocale(locale)) {
+      if (isMac) updateSettingsMenu()
+      trayManager?.refreshMenu()
+    }
   })
   if (isMac) {
     ipcMain.on(SETTINGS_MENU_CHANNEL.ready, (event) => {
-      const contents = mainWindow?.webContents
-      if (contents && event.senderFrame && event.sender === contents && event.senderFrame === contents.mainFrame) {
+      if (isPrimaryWindowSender(event, () => mainWindow)) {
         settingsRequests.rendererReady()
       }
     })
@@ -121,23 +208,27 @@ function dispatchCueCallback(rawUrl: string): void {
   void handleCueDesktopCallbackUrl(rawUrl).catch((err) =>
     console.error('[cue] desktop callback failed', err instanceof Error ? err.message : err)
   )
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
-  }
+  if (!quitting) revealMainWindow()
 }
 
-// macOS delivers `cuedev://oauth/desktop-callback?...` via `open-url` instead of `second-instance`.
+// macOS delivers `cuedev://oauth/desktop-callback?...` and `botark://peer-invite?...` via
+// `open-url` instead of `second-instance`. This can fire before `app.whenReady()`.
 app.on('open-url', (event, url) => {
+  if (typeof url !== 'string') return
+  if (url.toLowerCase().startsWith('cuedev://')) {
+    event.preventDefault()
+    dispatchCueCallback(url)
+    return
+  }
   if (isLinkDeepLink(url)) {
     event.preventDefault()
     dispatchLinkDeepLink(url)
     return
   }
-  if (!url.toLowerCase().startsWith('cuedev://')) return
-  event.preventDefault()
-  dispatchCueCallback(url)
+  if (isPeerInviteSchemeUrl(url)) {
+    event.preventDefault()
+    peerInviteLinks.handleUrl(url)
+  }
 })
 
 const userDataResolution = resolveUserDataDir({
@@ -167,15 +258,15 @@ if (!gotLock) {
     if (cueCallback) {
       dispatchCueCallback(cueCallback)
     }
-    // Windows/Linux deliver `link://...` as an argv entry of the second launch.
+    if (quitting) return
+    // Windows/Linux deliver link:// links and botark://peer-invite links as argv entries.
     const linkUrl = findLinkDeepLinkArg(argv)
     if (linkUrl) dispatchLinkDeepLink(linkUrl)
-    if (!mainWindow || mainWindow.isDestroyed()) return
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
+    // A second launch always surfaces the existing window, even when hidden in the tray.
+    const win = revealMainWindow()
+    peerInviteLinks.handleArgv(argv)
     if (Array.isArray(argv) && argv.includes('--open-grok-login')) {
-      void mainWindow.webContents
+      void win.webContents
         .executeJavaScript("window.dispatchEvent(new CustomEvent('bothub:open-grok-login'))")
         .catch(() => undefined)
     }
@@ -216,9 +307,13 @@ function createMainWindow(options: { hidden?: boolean } = {}): BrowserWindow {
   })
 
   settingsRequests.rendererUnavailable()
+  decisionInboxRequests.rendererUnavailable()
+  peerInviteLinks.markWindowUnavailable()
   win.webContents.on('did-start-loading', () => {
     if (win.webContents.isLoadingMainFrame()) {
       settingsRequests.rendererUnavailable()
+      decisionInboxRequests.rendererUnavailable()
+      peerInviteLinks.markRendererUnavailable()
       notifySchedulesRendererUnavailable()
       notifyOutboxRendererUnavailable()
     }
@@ -229,31 +324,50 @@ function createMainWindow(options: { hidden?: boolean } = {}): BrowserWindow {
   attachMuseSessionManager(win, views)
 
   const showMainWindow = (): void => {
-    // Opened at login with "start hidden": the window loads but waits for the Dock icon.
-    if (win.isDestroyed() || options.hidden) return
+    if (win.isDestroyed() || options.hidden || startHiddenInTray) return
     if (!win.isVisible()) win.show()
   }
   win.once('ready-to-show', showMainWindow)
   win.webContents.once('did-finish-load', showMainWindow)
   setTimeout(showMainWindow, 1500)
 
-  // macOS: the red button hides the window instead of destroying it. A
-  // re-created window used to start a second Muse session manager while the
-  // old one kept its timers and gateways running (one leak per reopen).
+  win.on('show', () => {
+    trayManager?.onWindowShown()
+  })
+
+  // Closing hides instead of destroying when:
+  // - minimize-to-tray is on and the tray is alive (all platforms), or
+  // - macOS default (red button hides to Dock; a re-created window used to start
+  //   a second Muse session manager while the old one kept its timers running).
+  // Explicit quit (`quitting`) and a failed tray never trap the window.
   win.on('close', (event) => {
-    if (isMac && !quitting) {
-      event.preventDefault()
-      // Hiding a fullscreen window leaves an empty black Space behind.
-      if (win.isFullScreen()) {
-        win.once('leave-full-screen', () => win.hide())
-        win.setFullScreen(false)
-      } else {
-        win.hide()
-      }
+    const action = trayManager
+      ? trayManager.decideClose(quitting)
+      : decideCloseAction({
+          platform: process.platform,
+          isQuitting: quitting,
+          minimizeToTrayOnClose: false,
+          trayAlive: false
+        })
+    if (action === 'allow-close') return
+    event.preventDefault()
+    if (action === 'hide-to-tray') {
+      hideMainWindowToTray()
+      return
+    }
+    // Hiding a fullscreen window leaves an empty black Space behind.
+    if (win.isFullScreen()) {
+      win.once('leave-full-screen', () => win.hide())
+      win.setFullScreen(false)
+    } else {
+      win.hide()
     }
   })
   win.on('closed', () => {
-    if (mainWindow === win) mainWindow = null
+    if (mainWindow === win) {
+      mainWindow = null
+      peerInviteLinks.markWindowUnavailable()
+    }
   })
 
   // Never open new Electron windows from the renderer; hand http(s) links to the OS.
@@ -269,6 +383,7 @@ function createMainWindow(options: { hidden?: boolean } = {}): BrowserWindow {
   // Self-heal if Chromium's renderer process crashes or runs out of memory.
   win.webContents.on('render-process-gone', (_event, details) => {
     settingsRequests.rendererUnavailable()
+    peerInviteLinks.markRendererUnavailable()
     console.error('[bothub] renderer gone:', details.reason, 'exitCode=', details.exitCode)
     if (!quitting && !win.isDestroyed() && details.reason !== 'clean-exit') {
       setTimeout(() => {
@@ -303,6 +418,7 @@ let shutdownFinished = false
 app.on('before-quit', (event) => {
   quitting = true
   clearNotificationBadge()
+  trayManager?.destroy()
   if (shutdownFinished) return
   event.preventDefault()
   if (shutdownStarted) return
@@ -344,6 +460,11 @@ app.on('before-quit', (event) => {
   })
 })
 
+app.on('will-quit', () => {
+  quitting = true
+  trayManager?.destroy()
+})
+
 app.whenReady().then(async () => {
   if (!gotLock) return
   hardenVaultFilePermissions()
@@ -351,31 +472,42 @@ app.whenReady().then(async () => {
   await applyAllStoredProxies()
   registerWebViewIpc()
   registerMuseIpc()
-  registerUpdaterIpc()
-  registerGrokIpc()
-  registerHarkIpc()
-  registerDotIpc()
-  registerHermesIpc()
-  registerAntigravityIpc()
-  registerCueIpc()
+  startTrafficReport((line) => console.info(`[muse] ${line}`))
+  registerUpdaterIpc(() => mainWindow)
+  registerGrokIpc(() => mainWindow)
+  registerHarkIpc(() => mainWindow)
+  registerDotIpc(() => mainWindow)
+  registerHermesIpc(() => mainWindow)
+  registerAntigravityIpc(() => mainWindow)
+  registerCueIpc(() => mainWindow)
   registerGeminiIpc(() => mainWindow)
   registerQwenIpc(() => mainWindow)
   registerDoubaoIpc(() => mainWindow)
-  registerGeminiWebIpc()
-  registerDsBotIpc()
+  registerGeminiWebIpc(() => mainWindow)
+  registerDsBotIpc(() => mainWindow)
   registerOrcaIpc(() => mainWindow)
   registerAcpIpc(() => mainWindow)
   registerTodayIpc(() => mainWindow)
   registerRooterIpc(() => mainWindow)
   registerTranscriptExportIpc(() => mainWindow)
-  registerMobileSyncIpc()
-  registerPeerSyncIpc()
+  registerFoIpc(() => mainWindow)
+  registerMobileSyncIpc(() => mainWindow)
+  registerPeerSyncIpc(() => mainWindow)
+  registerPeerInviteDeepLinkIpc({
+    getWindow: () => mainWindow,
+    onRendererReady: () => peerInviteLinks.markRendererReady()
+  })
+  void registerPeerInviteProtocol()
   void autoStartMobileSyncServer()
-  registerVaultIpc()
+  registerVaultIpc(() => mainWindow)
   registerWorkspaceIpc(() => mainWindow)
   registerWorkspacePortalIpc(() => mainWindow)
+  registerProjectsIpc(() => mainWindow)
   registerDispatchMcpIpc(() => mainWindow)
   registerCredentialVaultIpc(() => mainWindow)
+  setDispatchConnectorStateListener((running) => {
+    trayManager?.updateStatus({ services: { dispatchMcp: running } })
+  })
   void maybeStartDispatchConnectorFromEnv()
   registerSlackIpc(() => mainWindow)
   registerWecomIpc(() => mainWindow)
@@ -396,14 +528,44 @@ app.whenReady().then(async () => {
       /* older Windows / dev builds continue without an explicit AppUserModelID */
     }
   }
+  registerMuseNotificationPortraits(app)
   registerNotificationsIpc(() => mainWindow)
   registerSchedulesIpc(() => mainWindow)
   registerOutboxIpc(() => mainWindow)
   registerPromptTemplatesIpc(() => mainWindow)
+  const tray = createDesktopTray({
+    argv: process.argv,
+    getWindow: () => mainWindow,
+    isWindowVisible: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()),
+    isWindowFocused: () => Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()),
+    showWindow: () => {
+      revealMainWindow()
+    },
+    hideWindow: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide()
+    },
+    emitOpenDecisionInbox: () => decisionInboxRequests.request(),
+    requestQuit: () => {
+      quitting = true
+      app.quit()
+    }
+  })
+  trayManager = tray.manager
+  trayManager.init()
+  registerTrayIpc({
+    getWindow: () => mainWindow,
+    manager: tray.manager,
+    prefs: tray.prefs,
+    onDecisionInboxRendererReady: () => decisionInboxRequests.rendererReady()
+  })
+  trayManager.updateStatus({ services: { mobileSync: readRememberedMobileSyncEnabled() } })
+  registerSidebarVisibilityIpc(() => mainWindow)
   startSchedules()
-  const startHidden = launchedHiddenAtLogin()
-  const hiddenSince = startHidden ? Date.now() : 0
-  mainWindow = createMainWindow({ hidden: startHidden })
+  trayManager.updateStatus({ services: { scheduler: true } })
+  startHiddenInTray = trayManager.shouldStartHidden() || launchedHiddenAtLogin()
+  const hiddenSince = startHiddenInTray ? Date.now() : 0
+  mainWindow = createMainWindow({ hidden: startHiddenInTray })
+  if (startHiddenInTray) trayManager.onWindowHiddenToTray()
   readyForDeepLinks = true
   const initialLinkUrl = findLinkDeepLinkArg(process.argv)
   if (initialLinkUrl) dispatchLinkDeepLink(initialLinkUrl)
@@ -413,13 +575,19 @@ app.whenReady().then(async () => {
     const nextUrl = pendingCueCallbacks.shift()
     if (nextUrl) dispatchCueCallback(nextUrl)
   }
+  // A `botark://peer-invite` link may already be queued from macOS `open-url`, or arrive on argv
+  // (Windows/Linux cold start, or `electron . 'botark://…'` in dev). Either way, surface the window.
+  const hadPendingPeerInvite = peerInviteLinks.hasPending()
+  peerInviteLinks.markWindowReady()
+  const openedPeerInviteFromArgv = peerInviteLinks.handleArgv(process.argv)
+  if (hadPendingPeerInvite && !openedPeerInviteFromArgv) revealMainWindow()
   startAutoUpdater()
 
   app.on('activate', () => {
+    if (quitting) return
     // macOS may send an activate as part of the login launch itself; only a later Dock click shows the window.
     if (hiddenSince && Date.now() - hiddenSince < 3_000) return
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show()
-    else mainWindow = createMainWindow()
+    revealMainWindow()
   })
 })
 

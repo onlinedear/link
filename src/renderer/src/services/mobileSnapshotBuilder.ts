@@ -47,8 +47,8 @@ const MAX_MOBILE_VIDEO_BYTES = 8 * 1024 * 1024
  * desktop server strips them back out for clients that have not advertised
  * their capability (see `stripPlatformsFromMobileSnapshot`).
  */
-export function isDesktopOnlyMobilePlatform(platformId: PlatformId): platformId is 'gemini' | 'gemini-web' {
-  return platformId === 'gemini' || platformId === 'gemini-web'
+export function isDesktopOnlyMobilePlatform(platformId: PlatformId): platformId is 'fo' {
+  return platformId === 'fo'
 }
 type MobileDecision = NonNullable<HermesApprovalView['decisionOptions']>[number]
 const MOBILE_DECISIONS = new Set<string>(['allow_once', 'allow_session', 'allow_always', 'deny', 'deny_always'])
@@ -338,6 +338,7 @@ export function createMobileSnapshotBuilder(): (
 
   let botsRef: readonly Bot[] | undefined
   let messagesRef: Record<string, ChatMessage[]> | undefined
+  let desktopOnlyBots = new Set<string>()
   let botPlatformById = new Map<string, PlatformId>()
   let botsOut: MobileSyncedBot[] = []
   let avatarRevisionRef = -1
@@ -435,6 +436,7 @@ export function createMobileSnapshotBuilder(): (
     if (accountsRef !== s.accounts) {
       const next: Record<string, MobileSyncedAccount> = {}
       for (const [id, acc] of Object.entries(s.accounts)) {
+        if (isDesktopOnlyMobilePlatform(acc.platformId)) continue
         next[id] = {
           id: acc.id,
           platformId: acc.platformId,
@@ -449,9 +451,11 @@ export function createMobileSnapshotBuilder(): (
     }
 
     if (botsRef !== s.bots) {
+      desktopOnlyBots = new Set<string>()
       botPlatformById = new Map<string, PlatformId>()
       for (const b of s.bots) {
-        botPlatformById.set(b.id, b.platformId)
+        if (isDesktopOnlyMobilePlatform(b.platformId)) desktopOnlyBots.add(b.id)
+        else botPlatformById.set(b.id, b.platformId)
       }
     }
 
@@ -460,6 +464,7 @@ export function createMobileSnapshotBuilder(): (
       let same = botsRef === s.bots && botsOut.length > 0
       const nextBots: MobileSyncedBot[] = []
       for (const b of s.bots) {
+        if (isDesktopOnlyMobilePlatform(b.platformId)) continue
         const botMsgs = s.messages[b.id] ?? []
         const lastMsgAt = botMsgs.length ? botMsgs[botMsgs.length - 1]!.createdAt : b.createdAt
         const avatar = mobileBotAvatar(b)
@@ -493,6 +498,7 @@ export function createMobileSnapshotBuilder(): (
       const nextMessages: Record<string, MobileSyncedMessage[]> = {}
       const activeBotIds = new Set<string>()
       for (const [botId, list] of Object.entries(s.messages)) {
+        if (desktopOnlyBots.has(botId)) continue
         activeBotIds.add(botId)
         const start = Math.max(0, list.length - MAX_MESSAGES_PER_BOT)
         const cachedTail = botTailCache.get(botId)
@@ -847,7 +853,7 @@ export function createMobileSnapshotBuilder(): (
       version: 1,
       updatedAtMs: Date.now(),
       hostName: 'Link Desktop',
-      selectedBotId: s.selectedBotId,
+      selectedBotId: s.selectedBotId && desktopOnlyBots.has(s.selectedBotId) ? null : s.selectedBotId,
       groups: groupsOut,
       bots: botsOut,
       accounts: accountsOut,

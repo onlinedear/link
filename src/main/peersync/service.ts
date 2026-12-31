@@ -167,6 +167,9 @@ export function recoverySweepDelayMs(attempt: number, random: () => number = Mat
   return base + Math.floor(base * 0.25 * random())
 }
 
+/** Queue changes within this window reach the renderer as one state update. */
+const PUBLISH_COALESCE_MS = 50
+
 export class PeerSyncService {
   private readonly files: PeerFiles
   private readonly store: PeerStore
@@ -180,6 +183,7 @@ export class PeerSyncService {
   private readonly pendingAccept = new Set<string>()
   private readonly dialing = new Set<string>()
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
+  private publishTimer: ReturnType<typeof setTimeout> | null = null
   /** At most one pending redial per peer. */
   private readonly redialTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** Fallback-port sweeps already made for an unreachable peer, on the monotonic clock. */
@@ -300,6 +304,10 @@ export class PeerSyncService {
     })
   }
 
+  hasRoom(roomId: string): boolean {
+    return this.rooms.has(roomId)
+  }
+
   getState(): PeerSyncStateView {
     const transcripts: Record<string, ReturnType<PeerFiles['transcript']>> = {}
     const peers = this.store.listPeers().map((peer) => {
@@ -308,6 +316,7 @@ export class PeerSyncService {
         peerId: peer.peerId,
         label: peer.label,
         status: peer.status,
+        dmOutbox: this.files.dmOutbox(peer.peerId),
         sas: this.files.sas(peer.peerId),
         remoteAccepted: this.files.remoteAccepted(peer.peerId),
         connected: this.links.has(peer.peerId),
@@ -460,6 +469,7 @@ export class PeerSyncService {
     this.dropInvite()
     for (const timer of this.timers) clearTimeout(timer)
     this.timers.clear()
+    this.publishTimer = null
     this.redialTimers.clear()
     this.recoverySweeps.clear()
     this.backpressureTimers.clear()
@@ -475,6 +485,7 @@ export class PeerSyncService {
     } finally {
       for (const link of this.links.values()) this.closeLink(link)
       this.links.clear()
+      this.files.clearInflight()
       this.pendingAcks.length = 0
       this.pendingRoomAcks.length = 0
       if (this.wss) {
@@ -764,6 +775,12 @@ export class PeerSyncService {
   private completeIsolated(platformId: string, accountId: string, prompt: string, signal: AbortSignal): Promise<string> {
     if (this.options.completeIsolated) return this.options.completeIsolated(accountId, prompt, signal)
     return createIsolatedModel(platformId, accountId).complete(prompt, signal)
+  }
+
+  cancelDm(peerId: string, id: string, retry: boolean): boolean {
+    if (!this.files.cancelDm(peerId, id, retry)) return false
+    this.publish()
+    return true
   }
 
   send(peerId: string, body: string): { id: string } {
@@ -1254,12 +1271,24 @@ export class PeerSyncService {
     this.files.setCaps(open.peerId, open.caps)
     this.rooms.resync(open.peerId)
     this.maybeSendRelayHint(link)
-    ws.on('message', (data, isBinary) => this.onMessage(link, data, isBinary))
-    ws.on('close', () => {
+    const onLinkLost = () => {
       if (this.links.get(open.peerId)?.socket === ws) {
+        this.clearBackpressure(open.peerId)
         this.links.delete(open.peerId)
+        this.files.clearInflight(open.peerId)
+        this.closeLink(link)
         this.scheduleRedial(open.peerId)
+        this.publish()
       }
+    }
+    ws.on('message', (data, isBinary) => this.onMessage(link, data, isBinary))
+    // After FrameQueue detaches, a frame/socket error would otherwise throw out of EventEmitter.
+    ws.on('error', () => {
+      onLinkLost()
+      terminateQuietly(ws)
+    })
+    ws.on('close', () => {
+      onLinkLost()
       this.publish()
     })
     for (const frame of trailingFrames) {
@@ -1302,6 +1331,8 @@ export class PeerSyncService {
     }
     if (frame.type === 'ack') {
       const removed = this.files.acknowledge(link.peerId, frame.id)
+      // The freed slot has to reach the window, or a full queue keeps Send disabled.
+      if (removed && removed.channel !== 'room-roster') this.publishSoon()
       if (removed?.channel === 'room-roster') {
         try {
           const parsed = decodeFrame(Buffer.from(removed.body, 'utf8'))
@@ -1435,6 +1466,7 @@ export class PeerSyncService {
       }
       if (!caps.includes('room.v1')) {
         this.files.acknowledge(peerId, next.id)
+        if (next.channel === 'room') this.publishSoon()
         this.pump(peerId)
         return
       }
@@ -1443,6 +1475,7 @@ export class PeerSyncService {
         roomFrame = decodeFrame(Buffer.from(next.body, 'utf8'))
       } catch {
         this.files.acknowledge(peerId, next.id)
+        if (next.channel === 'room') this.publishSoon()
         this.pump(peerId)
         return
       }
@@ -1452,6 +1485,7 @@ export class PeerSyncService {
       const unreadable = !bots && (isBotFrame(roomFrame) || (roomFrame.type === 'room.roster' && roomFrame.revokedCertIds !== undefined))
       if (unreadable || !this.rooms.botFrameLive(roomFrame)) {
         this.files.acknowledge(peerId, next.id)
+        if (next.channel === 'room') this.publishSoon()
         this.pump(peerId)
         return
       }
@@ -1460,9 +1494,18 @@ export class PeerSyncService {
       this.scheduleRetry(peerId, next.id)
       return
     }
-    this.writeFrame(link, { v: 1, type: 'dm', id: next.id, from: this.options.identity.peerId, body: next.body })
-    this.files.markInflight(peerId, next.id)
+    const firstAttempt = next.attempted !== true
+    try {
+      if (!this.files.beginDm(next)) return
+    } catch {
+      // The DM stays queued. Never write to the socket until the attempt is durable.
+      this.scheduleRetry(peerId, next.id)
+      return
+    }
+    // Retries repeat every 200 ms on a silent link, so only the first attempt is published.
+    if (firstAttempt) this.publishSoon()
     this.scheduleRetry(peerId, next.id)
+    this.writeFrame(link, { v: 1, type: 'dm', id: next.id, from: this.options.identity.peerId, body: next.body })
   }
 
   /** A DM dropped before both sides are open, or a lost ack, has to leave the outbox. */
@@ -1922,6 +1965,18 @@ export class PeerSyncService {
     this.wss = null
     await this.closeHttpServers()
     if (sockets) await new Promise<void>((resolve) => sockets.close(() => resolve()))
+  }
+
+  /** One update for a burst of acks, instead of a full snapshot per frame. */
+  private publishSoon(): void {
+    if (this.publishTimer) return
+    const timer = setTimeout(() => {
+      this.timers.delete(timer)
+      this.publishTimer = null
+      this.publish()
+    }, PUBLISH_COALESCE_MS)
+    this.publishTimer = timer
+    this.timers.add(timer)
   }
 
   private publish(): PeerSyncStateView {

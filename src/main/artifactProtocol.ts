@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { ipcMain, protocol, type BrowserWindow } from 'electron'
 import { ARTIFACT_CHANNELS, ARTIFACT_CSP, ARTIFACT_MAX_CHARS, ARTIFACT_SCHEME } from '@shared/artifactProtocol'
+import { assertPrimaryWindowSender } from './ipcSenderGuard'
 
 /** Recent preview documents, by id. Small: one per open preview, a few kept for reloads. */
 const docs = new Map<string, string>()
@@ -28,8 +29,7 @@ export function registerArtifactProtocol(getWindow: () => BrowserWindow | null):
     })
   })
   ipcMain.handle(ARTIFACT_CHANNELS.register, (event, html: unknown) => {
-    const win = getWindow()
-    if (!win || win.isDestroyed() || event.sender !== win.webContents) throw new Error('Untrusted sender')
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof html !== 'string' || html.length > ARTIFACT_MAX_CHARS + 16_384) throw new Error('Preview too large')
     const id = randomBytes(12).toString('hex')
     docs.set(id, html)

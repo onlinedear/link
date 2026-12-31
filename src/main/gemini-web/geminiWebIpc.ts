@@ -1,4 +1,5 @@
 import { BrowserWindow, ipcMain, session as electronSession } from 'electron'
+import { assertPrimaryWindowSender } from '../ipcSenderGuard'
 import {
   GEMINI_WEB_CHANNELS,
   type GeminiWebAuthStatus,
@@ -110,7 +111,7 @@ async function clearAccountPartition(accountId: string): Promise<void> {
   await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers'] })
 }
 
-export function registerGeminiWebIpc(): void {
+export function registerGeminiWebIpc(getWindow: () => BrowserWindow | null): void {
   if (registered) return
   registered = true
 
@@ -135,6 +136,7 @@ export function registerGeminiWebIpc(): void {
   })
 
   ipcMain.handle(GEMINI_WEB_CHANNELS.openLogin, async (event, request: unknown): Promise<GeminiWebAuthStatus> => {
+    const parent = assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       throw new TypeError('Invalid gemini-web openLogin request')
     }
@@ -142,12 +144,12 @@ export function registerGeminiWebIpc(): void {
     if (typeof accountId !== 'string' || !accountId) {
       throw new TypeError('Invalid accountId')
     }
-    const parent = BrowserWindow.fromWebContents(event.sender) ?? undefined
     await openGeminiWebLoginWindow(accountId, parent)
     return withGeminiWebCredentials(accountId, () => getAuthStatus(accountId))
   })
 
-  ipcMain.handle(GEMINI_WEB_CHANNELS.importCredentials, async (_event, request: unknown): Promise<GeminiWebAuthStatus> => {
+  ipcMain.handle(GEMINI_WEB_CHANNELS.importCredentials, async (event, request: unknown): Promise<GeminiWebAuthStatus> => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       throw new TypeError('Invalid gemini-web importCredentials request')
     }
@@ -172,12 +174,14 @@ export function registerGeminiWebIpc(): void {
     })
   })
 
-  ipcMain.handle(GEMINI_WEB_CHANNELS.cancelLogin, async (_event, accountId: unknown) => {
+  ipcMain.handle(GEMINI_WEB_CHANNELS.cancelLogin, async (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string' || !accountId) return
     await withGeminiWebCredentials(accountId, () => clearAccountPartition(accountId))
   })
 
-  ipcMain.handle(GEMINI_WEB_CHANNELS.clearAuth, async (_event, accountId: unknown): Promise<{ signedIn: false }> => {
+  ipcMain.handle(GEMINI_WEB_CHANNELS.clearAuth, async (event, accountId: unknown): Promise<{ signedIn: false }> => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId === 'string' && accountId) {
       await withGeminiWebCredentials(accountId, async () => {
         await clearAccountPartition(accountId)
@@ -187,22 +191,28 @@ export function registerGeminiWebIpc(): void {
     return { signedIn: false }
   })
 
-  ipcMain.handle(GEMINI_WEB_CHANNELS.authStatus, async (_event, accountId: unknown): Promise<GeminiWebAuthStatus> => {
+  ipcMain.handle(GEMINI_WEB_CHANNELS.authStatus, async (event, accountId: unknown): Promise<GeminiWebAuthStatus> => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId !== 'string' || !accountId) {
       throw new TypeError('Invalid accountId')
     }
     return withGeminiWebCredentials(accountId, () => getAuthStatus(accountId))
   })
 
-  ipcMain.handle(GEMINI_WEB_CHANNELS.listAccounts, async () => listGeminiWebAccounts())
+  ipcMain.handle(GEMINI_WEB_CHANNELS.listAccounts, async (event) => {
+    assertPrimaryWindowSender(event, getWindow)
+    return listGeminiWebAccounts()
+  })
 
-  ipcMain.handle(GEMINI_WEB_CHANNELS.cancelRun, (_event, accountId: unknown) => {
+  ipcMain.handle(GEMINI_WEB_CHANNELS.cancelRun, (event, accountId: unknown) => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof accountId === 'string' && accountId) {
       cancelGeminiWebRun(accountId)
     }
   })
 
-  ipcMain.handle(GEMINI_WEB_CHANNELS.sendMessage, async (_event, request: unknown): Promise<GeminiWebSendResponse> => {
+  ipcMain.handle(GEMINI_WEB_CHANNELS.sendMessage, async (event, request: unknown): Promise<GeminiWebSendResponse> => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       return { ok: false, status: 400, message: 'Invalid gemini-web sendMessage request' }
     }
@@ -234,7 +244,8 @@ export function registerGeminiWebIpc(): void {
     }
   })
 
-  ipcMain.handle(GEMINI_WEB_CHANNELS.rpc, async (_event, request: unknown): Promise<GeminiWebRpcResponse> => {
+  ipcMain.handle(GEMINI_WEB_CHANNELS.rpc, async (event, request: unknown): Promise<GeminiWebRpcResponse> => {
+    assertPrimaryWindowSender(event, getWindow)
     if (typeof request !== 'object' || request === null) {
       return { ok: false, status: 400, message: 'Invalid gemini-web rpc request' }
     }

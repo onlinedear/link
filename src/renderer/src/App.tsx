@@ -8,11 +8,13 @@ import { hasSeenOnboarding } from '@/components/onboarding/onboardingState'
 import { PeerDmView } from '@/components/peers/PeerDmView'
 import { PeerRoomView } from '@/components/peers/PeerRoomView'
 import { PeerPairingDialog } from '@/components/peers/PeerPairingDialog'
+import { WorkspaceRulePromptHost } from '@/rooms/WorkspaceRuleDialog'
 import { Sidebar } from '@/components/sidebar/Sidebar'
 import { usePeerSelection } from '@/services/peerSelection'
 import { startTaskSync, useTasks } from '@/store/taskStore'
 import { TasksBoard } from '@/components/tasks/TasksBoard'
 import type { LinkDeepLinkAction } from '@shared/linkDeepLink'
+import { startPeerInviteLinkBridge } from '@/services/peerInviteLinkBridge'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { UpdateBanner } from '@/components/update/UpdateBanner'
 import { ToastHost } from '@/components/ui/ToastHost'
@@ -30,6 +32,8 @@ import { startMobileSyncBridge } from '@/services/mobileSyncBridge'
 import { startSchedulesBridge } from '@/services/schedulesBridge'
 import { startOutboxBridge } from '@/services/outboxBridge'
 import { startPromptTemplatesBridge } from '@/services/promptTemplatesBridge'
+import { startTrayBridge } from '@/services/trayBridge'
+import { startSidebarVisibilityBridge } from '@/services/sidebarVisibilityBridge'
 import { startTurnWatch } from '@/services/turnWatch'
 import { useBotStore } from '@/store/botStore'
 import { useOutboxStore } from '@/store/outboxStore'
@@ -108,6 +112,8 @@ export default function App() {
     const stopSchedules = startSchedulesBridge()
     const stopOutbox = startOutboxBridge()
     const stopPromptTemplates = startPromptTemplatesBridge()
+    const stopTray = startTrayBridge()
+    const stopSidebarVisibility = startSidebarVisibilityBridge()
     const stopWatch = startTurnWatch()
     // After reload the zustand status may still say online, but adapters have
     // no live session — reconnect Muse/Grok/Hark so send does not fail.
@@ -128,7 +134,8 @@ export default function App() {
         account.platformId === 'ds-bot' ||
         account.platformId === 'orca' ||
         account.platformId === 'today' ||
-        account.platformId === 'rooter'
+        account.platformId === 'rooter' ||
+        account.platformId === 'fo'
       ) {
         void connectAccount(account.id)
       }
@@ -216,8 +223,10 @@ export default function App() {
     }
     return () => {
       stopWatch()
+      stopTray()
       stopOutbox()
       stopPromptTemplates()
+      stopSidebarVisibility()
       stopSchedules()
       stopLiveRunsSync()
       stopDispatchRuntime()
@@ -279,6 +288,7 @@ export default function App() {
     void deepLinks.takePending().then((list) => list.forEach(handle)).catch(() => undefined)
     return off
   }, [])
+  useEffect(() => startPeerInviteLinkBridge(), [])
   useEffect(
     () =>
       getBridge()?.credentialVault?.onOpenWebSession?.(({ botId, url }) => {
@@ -402,6 +412,7 @@ export default function App() {
       <OnDemandMount open={pairingOpen}>
         <PeerPairingDialog />
       </OnDemandMount>
+      <WorkspaceRulePromptHost />
     </>
   )
 }

@@ -129,6 +129,15 @@ export const PLATFORMS: readonly PlatformDescriptor[] = [
     loginUrl: 'https://rooter.mcdonalds.cn/'
   },
   {
+    id: 'fo',
+    name: 'Fo',
+    description: 'Fo by Wajo · calls, email and errands via the official MCP server',
+    availability: 'available',
+    monogram: 'Fo',
+    homeUrl: 'https://wajo.ai',
+    loginUrl: 'https://wajo.ai'
+  },
+  {
     id: 'orca',
     name: 'Orca',
     description: 'Orca bots via the local orca CLI · chat with bots on this or a paired host',

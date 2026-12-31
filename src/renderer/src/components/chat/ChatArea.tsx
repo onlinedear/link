@@ -66,7 +66,8 @@ const PLATFORM_LOGIN_LABELS: Record<PlatformId, string> = {
   'claude-code': '配置 Claude Code 连接',
   openclaw: '配置 OpenClaw 网关连接',
   today: '使用 Today 登录',
-  rooter: '使用 Rooter 登录'
+  rooter: '使用 Rooter 登录',
+  fo: 'Connect Fo'
 }
 
 function ConversationIntro({
@@ -332,6 +333,9 @@ export function ChatArea() {
         return
       case 'rooter':
         return useBotStore.getState().openRooterLogin(activeAccount.id)
+      case 'fo':
+        useBotStore.getState().setSettingsOpen(true, 'fo-accounts')
+        return
     }
   }
 

@@ -170,7 +170,10 @@ describe('Muse session lifecycle', () => {
     session.activeSessionId = 'direct-session'
     const rpc = vi.spyOn(manager, 'rpc').mockResolvedValue({ session_id: 'room-session' })
     await expect(manager.startSession('account')).resolves.toEqual({ sessionId: 'room-session' })
-    expect(rpc).toHaveBeenCalledWith('account', 'session.start', { method: '/api/session/start', params: {} })
+    expect(rpc).toHaveBeenCalledWith('account', 'session.start', {
+      method: '/api/session/start',
+      params: { origin: 'fresh', lifecycle: 'persistent' }
+    })
     expect(session.activeSessionId).toBe('direct-session')
     expect(session.botId).toBe('direct-bot')
     rpc.mockRestore()
@@ -197,6 +200,23 @@ describe('Muse session lifecycle', () => {
     expect(listener).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       type: 'stream', conversationId: 'direct-bot', sessionId: 'direct', text: 'Reply'
     }))
+  })
+
+  it('reports an interactive turn as busy only for its own session (Dispatch continuable-session guard, #376)', async () => {
+    await manager.ensure('direct-bot', 'account')
+    const internals = manager as unknown as {
+      activeStreams: Map<string, { sessionId?: string; controller: AbortController }>
+    }
+    expect(manager.hasActiveTurnOnSession('account', 'sess_a')).toBe(false)
+    internals.activeStreams.set('account', { sessionId: 'sess_a', controller: new AbortController() })
+    expect(manager.hasActiveTurnOnSession('account', 'sess_a')).toBe(true)
+    expect(manager.hasActiveTurnOnSession('account', 'sess_b')).toBe(false)
+    expect(manager.hasActiveTurnOnSession('other-account', 'sess_a')).toBe(false)
+    expect(manager.hasActiveTurnOnSession('account', '')).toBe(false)
+    // A brand-new draft (no bound session yet) never collides with an existing conversation.
+    internals.activeStreams.set('account', { sessionId: undefined, controller: new AbortController() })
+    expect(manager.hasActiveTurnOnSession('account', 'sess_a')).toBe(false)
+    internals.activeStreams.delete('account')
   })
 
   it('marks only parentless proactive watch messages as spontaneous, never native-web-UI replies', async () => {
