@@ -2,6 +2,19 @@
 
 All notable changes to **BotArk** (formerly BotHub) are documented in this file.
 
+## [Link 0.31.0 merge] - 2026-12-31
+
+### Merged from upstream
+
+- Merged upstream BotArk `78b8960` (v0.31.0) into Link, bringing in Fo by Wajo via MCP, message timestamps and jump-to-latest, PeerSync offline outbox capacity and cancellation, Dispatch MCP delegation to more bot platforms and collaboration rooms, opt-in continuation of specific Meta Muse conversations, local-only Dispatch by default with explicit Cloudflare tunnel opt-in, per-account connectivity probes, local Projects shared by rooms and chats, system tray/login-item support, Bloub animated avatars, authorized KeePass `.kdbx` write-back, Orca collaboration-room integration, hardened Grok presigned uploads, and primary-window main-frame IPC guards.
+
+### Link merge compatibility
+
+- Kept Link's `link://peer-invite` flow while retaining legacy `botark://peer-invite` deep-link support and hardening peer pairing review behavior.
+- Applied the shared primary-window IPC sender guard across Link's task, artifact, keep-awake, deep-link, and login-item handlers.
+- Restored the Today platform settings entry, updated PeerSync unsupported-platform coverage, completed Japanese/Korean locale entries, and added the background-online copy for Japanese, Spanish, Korean, and Catalan.
+- Verified with `npm run typecheck`, `npm run build`, and the full Vitest suite (497 test files passed, 1 skipped; 4811 tests passed, 3 skipped).
+
 ## [0.31.0] - 2026-12-29
 
 ### Added
