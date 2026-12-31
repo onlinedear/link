@@ -3903,4 +3903,9 @@ export const ES: Record<string, string> = {
   "Updated {time}": "Actualizada {time}",
   "Unavailable Meta Muse conversation (it may have been deleted); uncheck to remove it.": "Conversación de Meta Muse no disponible (puede que se haya eliminado); desmárcala para quitarla.",
   "No Meta Muse conversations found yet. Open Meta Muse in BotArk, then refresh this list.": "Aún no se encontraron conversaciones de Meta Muse. Abre Meta Muse en BotArk y actualiza esta lista.",
+  "Official relay URL is invalid": "La URL del relé oficial no es válida",
+  "Official relay must use https://link.cn.com": "El relé oficial debe usar https://link.cn.com",
+  "Official relay URL must use https://link.cn.com/m/<session>": "La URL del relé oficial debe usar https://link.cn.com/m/<session>",
+  "Official relay URL does not match its tunnel token": "La URL del relé oficial no coincide con su token de túnel",
+  "Official relay tunnel token is invalid": "El token de túnel del relé oficial no es válido",
 }

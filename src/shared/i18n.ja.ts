@@ -4002,4 +4002,9 @@ export const JA: Record<string, string> = {
   "Updated {time}": "アップデート: {time}",
   "Unavailable Meta Muse conversation (it may have been deleted); uncheck to remove it.": "この Meta Muse の会話は利用できません（削除された可能性があります）。チェックを外すと削除できます。",
   "No Meta Muse conversations found yet. Open Meta Muse in BotArk, then refresh this list.": "Meta Muse の会話がまだ見つかりません。BotArk で Meta Muse を開いてから、このリストを更新してください。",
+  "Official relay URL is invalid": "公式リレーの URL が無効です",
+  "Official relay must use https://link.cn.com": "公式リレーは https://link.cn.com を使用する必要があります",
+  "Official relay URL must use https://link.cn.com/m/<session>": "公式リレーの URL は https://link.cn.com/m/<session> を使用する必要があります",
+  "Official relay URL does not match its tunnel token": "公式リレーの URL がトンネルトークンと一致しません",
+  "Official relay tunnel token is invalid": "公式リレーのトンネルトークンが無効です",
 }

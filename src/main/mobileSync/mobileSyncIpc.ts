@@ -191,7 +191,7 @@ function ensureRelay(): MobileRelayTunnel {
 function broadcastState(state: MobileSyncStateView): void {
   // Keep the tunnel in step with the sync server: it forwards to the live port only.
   const relay = ensureRelay()
-  const config = state.relay ?? relay.view()
+  const config = relay.currentConfig()
   relay.configure(
     { mode: config.mode, sshHost: config.sshHost, remotePort: config.remotePort, publicUrl: config.publicUrl },
     state.running ? state.port : null
@@ -579,13 +579,18 @@ export function registerMobileSyncIpc(getWindow: () => BrowserWindow | null): vo
 
   ipcMain.handle(MOBILE_SYNC_CHANNELS.setRelayConfig, async (event, input: unknown) => {
     assertPrimaryWindowSender(event, getWindow)
-    const config = normalizeRelayConfig(input)
-    saveRelayConfig(defaultRelayConfigPath(app.getPath('userData')), config)
+    const configPath = defaultRelayConfigPath(app.getPath('userData'))
+    const config = normalizeRelayConfig(input, { existing: loadRelayConfig(configPath) })
+    saveRelayConfig(configPath, config)
     const srv = ensureServer()
     const relay = ensureRelay()
     relay.configure(config, srv.getState().running ? srv.getState().port : null)
     // Remote access is the point of the server relay, so make sure sync is listening.
-    if (config.mode === 'server' && !srv.getState().running) return srv.start()
+    if ((config.mode === 'server' || config.mode === 'official') && !srv.getState().running) {
+      const next = await srv.start()
+      rememberEnabled(true, next.bindMode)
+      return next
+    }
     return srv.refreshPairingHosts()
   })
   ipcMain.handle(MOBILE_SYNC_CHANNELS.revokeDevice, (event, deviceId: unknown) => {

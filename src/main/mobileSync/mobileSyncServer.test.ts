@@ -59,6 +59,21 @@ describe('mobile sync relay origins', () => {
     })
     expect(parsePairingUri(uri)?.hosts).toEqual(['172.20.9.82', 'https://link.cn.com'])
   })
+
+  it('advertises an official relay session path in the pairing QR', async () => {
+    const official = `https://link.cn.com/m/${'a'.repeat(43)}`
+    const server = new MobileSyncServer({
+      defaultPort: 0,
+      relayOrigins: () => [official]
+    })
+    const started = await server.start()
+    try {
+      expect(started.hosts).toContain(official)
+      expect(parsePairingUri(started.pairUri!)?.hosts).toContain(official)
+    } finally {
+      await server.stop()
+    }
+  })
 })
 
 describe('mobileSyncCrypto & Pairing URI', () => {

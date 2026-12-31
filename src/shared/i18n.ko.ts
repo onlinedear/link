@@ -4037,4 +4037,9 @@ export const KO: Record<string, string> = {
   "Updated {time}": "업데이트: {time}",
   "Unavailable Meta Muse conversation (it may have been deleted); uncheck to remove it.": "이 Meta Muse 대화를 사용할 수 없어요(삭제되었을 수 있어요). 선택을 해제하면 제거돼요.",
   "No Meta Muse conversations found yet. Open Meta Muse in BotArk, then refresh this list.": "아직 Meta Muse 대화를 찾지 못했어요. BotArk에서 Meta Muse를 연 다음 이 목록을 새로고침하세요.",
+  "Official relay URL is invalid": "공식 릴레이 URL이 유효하지 않아요",
+  "Official relay must use https://link.cn.com": "공식 릴레이는 https://link.cn.com을 사용해야 해요",
+  "Official relay URL must use https://link.cn.com/m/<session>": "공식 릴레이 URL은 https://link.cn.com/m/<session>을 사용해야 해요",
+  "Official relay URL does not match its tunnel token": "공식 릴레이 URL이 터널 토큰과 일치하지 않아요",
+  "Official relay tunnel token is invalid": "공식 릴레이 터널 토큰이 유효하지 않아요",
 }

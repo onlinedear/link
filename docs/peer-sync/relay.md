@@ -8,13 +8,22 @@ The process forwards opaque Noise frames between two desktops that cannot open a
 
 Settings → **中转** shows one **连接线路** card shared by computer link and phone remote access:
 
-- **Link 官方中转** — the default. Computer link uses `wss://link.cn.com/peer-sync-relay/v1`; phone remote access uses Link's official server (`https://link.cn.com`) through a fixed managed tunnel. Neither address is editable in the UI.
+- **Link 官方中转** — the default. Computer link uses `wss://link.cn.com/peer-sync-relay/v1`; phone remote access opens an outbound WebSocket tunnel to `wss://link.cn.com/mobile-relay/v1` and advertises a session path such as `https://link.cn.com/m/<session>` in the pairing QR. No local SSH alias is required, and multiple desktops can connect at once. Neither address is editable in the UI.
 - **这台电脑当中转** — starts the same opaque relay inside Link on port `38472` by default (configurable from `1024` to `65535`, excluding the mobile sync port `19472` and direct PeerSync port `38471`) and advertises this computer's LAN or Tailscale address. Phone remote access then uses a direct connection only.
 - **我的服务器** — appears after a successful deployment and routes both computer link and phone remote access through the deployed HTTPS server.
 
 **部署到我的服务器** opens a three-step dialog: choose a server, deploy, then finish. The server list comes from `~/.ssh/config`; a manual `user@host` is also available. Selecting a server runs a read-only preflight check (Linux, x64/arm64, systemd, root or passwordless sudo, Caddy or a supported package manager). Deployment then asks for a public domain already pointed at the server, installs a private Node.js runtime, the relay systemd service, and Caddy with automatic HTTPS, configures both `/peer-sync-relay/v1` and `/api/mobile/v1/*`, verifies the endpoint, and switches the active line. The server needs TCP 80/443 open.
 
 Relay is only used when direct LAN / Tailscale dialing cannot reach the other desktop.
+
+## Mobile relay service
+
+`npm run build:mobile-relay` builds `out/resources/mobile-relay-server.mjs`. On the official host it runs behind Caddy on loopback port `19490` (see `website/mobile-relay.service`), with Caddy forwarding:
+
+- `/m/*` to `127.0.0.1:19490` — phone HTTP/WebSocket traffic for a session.
+- `/mobile-relay/v1` to `127.0.0.1:19490` — desktop outbound tunnel upgrades. Each tunnel authenticates with a private token whose SHA-256 is the public session id in the QR path, so knowing the QR URL alone cannot hijack the tunnel.
+
+The legacy `/api/mobile/v1/*` route to `127.0.0.1:19480` and `website/mobile-relay.sh` remain only for older single-user SSH tunnels.
 
 ## Run
 

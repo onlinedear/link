@@ -1,6 +1,7 @@
 import type { TurnUsage } from './turnUsage'
 import type { HermesApprovalView, MuseMediaPartView, MuseToolCallView } from './ipc'
 import type { TranscriptExportFormat } from './transcriptExport'
+import { LINK_MOBILE_RELAY_ORIGIN, officialMobileRelaySessionId } from './mobileRelay'
 
 export type MobilePlatformId =
   | 'meta-muse'
@@ -1185,34 +1186,36 @@ export interface PairedMobileDeviceView {
   connected: boolean
 }
 
-/** How phones reach the sync server: LAN only, or through the user's own server. */
+/** How phones reach the sync server: LAN only, Link official relay, or the user's own server. */
 export interface MobileRelayConfig {
-  mode: 'lan' | 'server'
+  mode: 'lan' | 'official' | 'server'
   /** SSH host alias from ~/.ssh/config, or user@host. */
   sshHost: string
   /** Port on the server's loopback that the reverse tunnel listens on. */
   remotePort: number
-  /** Public https origin whose /api/mobile/v1/* route proxies to remotePort. */
+  /** Public https base. Official mode includes `/m/<session>`; server mode is a bare origin. */
   publicUrl: string
+  /** Private tunnel authentication token for official mode; never shown in settings UI. */
+  tunnelToken?: string
 }
 
-/** Fixed Link relay used for phone remote access in this release. */
+/** Link official relay profile used for phone remote access. */
 export const LINK_MOBILE_RELAY_CONFIG: MobileRelayConfig = {
-  mode: 'server',
-  sshHost: 'steven-vps',
+  mode: 'official',
+  sshHost: '',
   remotePort: 19480,
-  publicUrl: 'https://link.cn.com'
+  publicUrl: LINK_MOBILE_RELAY_ORIGIN
 }
 
 export function isLinkMobileRelayConfig(
   config: Pick<MobileRelayConfig, 'mode' | 'sshHost' | 'remotePort' | 'publicUrl'> | null | undefined
 ): boolean {
+  const session = config ? officialMobileRelaySessionId(config.publicUrl) : null
   return Boolean(
     config &&
-    config.mode === LINK_MOBILE_RELAY_CONFIG.mode &&
-    config.sshHost === LINK_MOBILE_RELAY_CONFIG.sshHost &&
-    config.remotePort === LINK_MOBILE_RELAY_CONFIG.remotePort &&
-    config.publicUrl === LINK_MOBILE_RELAY_CONFIG.publicUrl
+    config.mode === 'official' &&
+    (config.publicUrl === LINK_MOBILE_RELAY_ORIGIN ||
+      (session !== null && config.publicUrl.startsWith(`${LINK_MOBILE_RELAY_ORIGIN}/m/`)))
   )
 }
 

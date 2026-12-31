@@ -1,5 +1,5 @@
 /**
- * Mobile sync relay through the user's own server.
+ * Mobile sync relay through Link's official relay or the user's own server.
  *
  * Phones that cannot reach this computer on the LAN (Wi-Fi client isolation, a
  * corporate network, mobile data) reach the sync server through a public HTTPS
@@ -9,13 +9,17 @@
  *   phone --TLS--> https://<publicUrl>/api/mobile/v1/*  (reverse proxy on the server)
  *         --> server 127.0.0.1:<remotePort> --ssh -R--> this computer 127.0.0.1:<sync port>
  *
- * The server side (the reverse-proxy route) is configured once by the user;
- * see website/caddy-link-site.conf for a Caddy example.
+ * Official mode opens a WebSocket reverse tunnel to Link's relay server; self-hosted
+ * mode keeps the outbound SSH reverse tunnel to the user's server.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { LINK_MOBILE_RELAY_ORIGIN, officialMobileRelayPublicUrl, officialMobileRelaySessionId } from '@shared/mobileRelay'
 import type { MobileRelayConfig, MobileRelayStatusView } from '@shared/mobileSync'
+import { OfficialRelayClient, type OpenOfficialRelaySocket } from './officialRelay/client'
+import { officialRelaySessionForToken } from './officialRelay/protocol'
 import { parseRelayOrigins } from './mobileSyncServer'
 
 export const DEFAULT_RELAY_CONFIG: MobileRelayConfig = {
@@ -39,13 +43,78 @@ export function isValidSshHost(host: string): boolean {
   return /^[A-Za-z0-9_][A-Za-z0-9._@-]{0,252}$/.test(host)
 }
 
+function newOfficialTunnelToken(): string {
+  return randomBytes(32).toString('base64url')
+}
+
+function isValidOfficialTunnelToken(value: string): boolean {
+  return /^[A-Za-z0-9_-]{32,256}$/.test(value)
+}
+
+function normalizeOfficialRelayConfig(
+  rawUrl: string,
+  inputToken: string,
+  existing?: MobileRelayConfig
+): Pick<MobileRelayConfig, 'publicUrl' | 'tunnelToken'> {
+  const trimmed = rawUrl.trim()
+  const existingToken = existing?.mode === 'official' && existing.tunnelToken && isValidOfficialTunnelToken(existing.tunnelToken)
+    ? existing.tunnelToken
+    : ''
+  if (inputToken && !isValidOfficialTunnelToken(inputToken)) {
+    throw new Error('Official relay tunnel token is invalid')
+  }
+  if (!trimmed || trimmed === LINK_MOBILE_RELAY_ORIGIN || trimmed === `${LINK_MOBILE_RELAY_ORIGIN}/`) {
+    const token = inputToken || existingToken || newOfficialTunnelToken()
+    return { publicUrl: officialMobileRelayPublicUrl(officialRelaySessionForToken(token)), tunnelToken: token }
+  }
+  let url: URL
+  try {
+    url = new URL(trimmed)
+  } catch {
+    throw new Error('Official relay URL is invalid')
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.origin !== LINK_MOBILE_RELAY_ORIGIN ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error('Official relay must use https://link.cn.com')
+  }
+  const session = officialMobileRelaySessionId(url.href)
+  if (!session) throw new Error('Official relay URL must use https://link.cn.com/m/<session>')
+  const token = inputToken || existingToken
+  if (!token || officialRelaySessionForToken(token) !== session) {
+    throw new Error('Official relay URL does not match its tunnel token')
+  }
+  return { publicUrl: officialMobileRelayPublicUrl(session), tunnelToken: token }
+}
+
 /** Validates and normalizes a config coming from the renderer. Throws on bad input. */
-export function normalizeRelayConfig(input: unknown): MobileRelayConfig {
+export function normalizeRelayConfig(
+  input: unknown,
+  options: { existing?: MobileRelayConfig } = {}
+): MobileRelayConfig {
   const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
-  const mode = raw.mode === 'server' ? 'server' : 'lan'
+  const mode = raw.mode === 'official' ? 'official' : raw.mode === 'server' ? 'server' : 'lan'
   const sshHost = typeof raw.sshHost === 'string' ? raw.sshHost.trim() : ''
   const remotePort = Number(raw.remotePort ?? DEFAULT_RELAY_CONFIG.remotePort)
   const publicUrlRaw = typeof raw.publicUrl === 'string' ? raw.publicUrl.trim() : ''
+  const safePort = Number.isInteger(remotePort) && remotePort >= 1024 && remotePort <= 65535
+    ? remotePort
+    : DEFAULT_RELAY_CONFIG.remotePort
+  if (mode === 'official') {
+    const inputToken = typeof raw.tunnelToken === 'string' ? raw.tunnelToken.trim() : ''
+    const official = normalizeOfficialRelayConfig(publicUrlRaw, inputToken, options.existing)
+    return {
+      mode: 'official',
+      sshHost: '',
+      remotePort: safePort,
+      ...official
+    }
+  }
   const [publicUrl] = parseRelayOrigins(publicUrlRaw)
   if (mode === 'server') {
     if (!isValidSshHost(sshHost)) throw new Error('Invalid SSH host: use an alias from ~/.ssh/config or user@host')
@@ -57,18 +126,49 @@ export function normalizeRelayConfig(input: unknown): MobileRelayConfig {
   return {
     mode,
     sshHost: isValidSshHost(sshHost) ? sshHost : '',
-    remotePort: Number.isInteger(remotePort) && remotePort >= 1024 && remotePort <= 65535 ? remotePort : DEFAULT_RELAY_CONFIG.remotePort,
+    remotePort: safePort,
     publicUrl: publicUrl ?? ''
   }
 }
 
 export function loadRelayConfig(path: string): MobileRelayConfig {
+  let parsed: unknown
   try {
     if (!existsSync(path)) return { ...DEFAULT_RELAY_CONFIG }
-    return normalizeRelayConfig(JSON.parse(readFileSync(path, 'utf8')))
+    parsed = JSON.parse(readFileSync(path, 'utf8'))
   } catch {
     return { ...DEFAULT_RELAY_CONFIG }
   }
+  const record = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? parsed as Record<string, unknown>
+    : null
+  let legacyOfficial = false
+  if (record?.mode === 'server' && typeof record['publicUrl'] === 'string') {
+    try {
+      const url = new URL(record['publicUrl'])
+      legacyOfficial = url.protocol === 'https:' &&
+        url.origin === LINK_MOBILE_RELAY_ORIGIN &&
+        (url.pathname === '' || url.pathname === '/')
+    } catch {
+      legacyOfficial = false
+    }
+  }
+  let config: MobileRelayConfig
+  try {
+    config = legacyOfficial
+      ? normalizeRelayConfig({ mode: 'official', remotePort: record?.['remotePort'] })
+      : normalizeRelayConfig(parsed)
+  } catch {
+    return { ...DEFAULT_RELAY_CONFIG }
+  }
+  if (legacyOfficial || (config.mode === 'official' && record?.['publicUrl'] !== config.publicUrl)) {
+    try {
+      saveRelayConfig(path, config)
+    } catch {
+      /* keep the in-memory config even if persistence fails */
+    }
+  }
+  return config
 }
 
 export function saveRelayConfig(path: string, config: MobileRelayConfig): void {
@@ -101,13 +201,15 @@ export interface MobileRelayTunnelOptions {
   onChange?: (status: MobileRelayStatusView) => void
   spawnImpl?: Spawn
   fetchImpl?: Fetch
+  openOfficialSocket?: OpenOfficialRelaySocket
 }
 
-/** Keeps one `ssh -R` alive while the relay is enabled and the sync server runs. */
+/** Keeps one reverse tunnel alive while the relay is enabled and the sync server runs. */
 export class MobileRelayTunnel {
   private config: MobileRelayConfig = { ...DEFAULT_RELAY_CONFIG }
   private localPort: number | null = null
   private child: ChildProcess | null = null
+  private official: OfficialRelayClient | null = null
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private settleTimer: ReturnType<typeof setTimeout> | null = null
   private verifyTimer: ReturnType<typeof setTimeout> | null = null
@@ -124,11 +226,19 @@ export class MobileRelayTunnel {
   }
 
   view(): MobileRelayStatusView {
-    return { ...this.config, status: this.status, verified: this.verified, error: this.lastError }
+    const { tunnelToken: _tunnelToken, ...publicConfig } = this.config
+    return { ...publicConfig, status: this.status, verified: this.verified, error: this.lastError }
+  }
+
+  currentConfig(): MobileRelayConfig {
+    return { ...this.config }
   }
 
   /** Relay origins to advertise in the pairing QR code. */
   advertisedOrigins(): string[] {
+    if (this.config.mode === 'official' && officialMobileRelaySessionId(this.config.publicUrl)) {
+      return [this.config.publicUrl]
+    }
     return this.config.mode === 'server' && this.config.publicUrl ? [this.config.publicUrl] : []
   }
 
@@ -153,7 +263,7 @@ export class MobileRelayTunnel {
     this.retryMs = RETRY_MIN_MS
     this.lastError = undefined
     this.verified = false
-    if (this.config.mode !== 'server' || !this.localPort) {
+    if ((this.config.mode !== 'server' && this.config.mode !== 'official') || !this.localPort) {
       this.setStatus('off')
       return
     }
@@ -167,19 +277,67 @@ export class MobileRelayTunnel {
     this.retryTimer = null
     this.settleTimer = null
     this.verifyTimer = null
+    const official = this.official
+    this.official = null
+    official?.stop()
     const child = this.child
     this.child = null
     if (child && child.exitCode === null) child.kill('SIGTERM')
   }
 
   private launch(): void {
-    if (!this.localPort || this.config.mode !== 'server') return
+    if (!this.localPort) return
+    if (this.config.mode === 'official') {
+      this.launchOfficial()
+      return
+    }
+    if (this.config.mode === 'server') {
+      this.launchSsh()
+      return
+    }
+    this.setStatus('off')
+  }
+
+  private launchOfficial(): void {
+    this.setStatus('connecting')
+    this.stderrTail = ''
+    const connection = new OfficialRelayClient({
+      publicUrl: this.config.publicUrl,
+      tunnelToken: this.config.tunnelToken,
+      localPort: this.localPort!,
+      openSocket: this.opts.openOfficialSocket,
+      onOpen: () => {
+        if (this.official !== connection) return
+        this.retryMs = RETRY_MIN_MS
+        this.verifyRetryMs = RETRY_MIN_MS
+        this.lastError = undefined
+        this.verified = false
+        this.setStatus('up')
+        void this.verify(() => this.official === connection && this.status === 'up')
+      },
+      onDisconnect: (reason) => {
+        if (this.official !== connection) return
+        this.official = null
+        if (this.verifyTimer) {
+          clearTimeout(this.verifyTimer)
+          this.verifyTimer = null
+        }
+        this.fail(reason)
+      }
+    })
+    this.official = connection
+    connection.start()
+  }
+
+  private launchSsh(): void {
+    const localPort = this.localPort
+    if (!localPort) return
     this.setStatus('connecting')
     this.stderrTail = ''
     const spawnImpl = this.opts.spawnImpl ?? ((cmd, args) => spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] }))
     let child: ChildProcess
     try {
-      child = spawnImpl(SSH_BIN, relaySshArgs(this.config, this.localPort))
+      child = spawnImpl(SSH_BIN, relaySshArgs(this.config, localPort))
     } catch (err) {
       this.fail(err instanceof Error ? err.message : String(err))
       return
@@ -204,7 +362,7 @@ export class MobileRelayTunnel {
       this.verifyRetryMs = RETRY_MIN_MS
       this.lastError = undefined
       this.setStatus('up')
-      void this.verify(child)
+      void this.verify(() => this.child === child && this.status === 'up')
     }, SETTLE_MS)
   }
 
@@ -213,7 +371,8 @@ export class MobileRelayTunnel {
    * The remote forward can take a few seconds longer than the ssh process to come
    * up on a long-haul link, so a failure is retried with backoff while the tunnel lives.
    */
-  private async verify(child: ChildProcess): Promise<void> {
+  private async verify(isCurrent: () => boolean): Promise<void> {
+    if (!isCurrent()) return
     const fetchImpl: Fetch = this.opts.fetchImpl ?? ((url, init) => fetch(url, init))
     const publicUrl = this.config.publicUrl
     const controller = new AbortController()
@@ -229,7 +388,7 @@ export class MobileRelayTunnel {
     } finally {
       clearTimeout(timer)
     }
-    if (this.child !== child || this.status !== 'up') return
+    if (!isCurrent() || this.status !== 'up') return
     this.verified = verified
     this.lastError = lastError
     this.emit()
@@ -238,16 +397,21 @@ export class MobileRelayTunnel {
       this.verifyRetryMs = Math.min(this.verifyRetryMs * 2, RETRY_MAX_MS)
       this.verifyTimer = setTimeout(() => {
         this.verifyTimer = null
-        void this.verify(child)
+        void this.verify(isCurrent)
       }, delay)
     }
   }
 
   private fail(message: string): void {
+    if (this.verifyTimer) {
+      clearTimeout(this.verifyTimer)
+      this.verifyTimer = null
+    }
     this.lastError = message
     this.verified = false
     this.setStatus('error')
-    if (this.config.mode !== 'server' || !this.localPort) return
+    if ((this.config.mode !== 'server' && this.config.mode !== 'official') || !this.localPort) return
+    if (this.retryTimer) return
     const delay = this.retryMs
     this.retryMs = Math.min(this.retryMs * 2, RETRY_MAX_MS)
     this.retryTimer = setTimeout(() => {

@@ -100,7 +100,7 @@ function normalizeDeployDomain(raw: string): string | null {
 
 function mobileStatusLine(state: MobileSyncStateView | null): { text: string; tone: StatusTone } {
   const relay = state?.relay
-  if (!relay || relay.mode !== 'server') {
+  if (!relay || (relay.mode !== 'server' && relay.mode !== 'official')) {
     return { text: desktopCopy("仅同一网络内的手机能连上", "Only phones on the same network can connect"), tone: 'muted' }
   }
   if (!state?.running) {
@@ -171,6 +171,11 @@ function relayErrorText(raw: string): string {
   if (text === 'Invalid SSH host: use an alias from ~/.ssh/config or user@host') return desktopCopy("SSH 主机无效，请使用 ~/.ssh/config 中的别名或 user@host", "Invalid SSH host: use an alias from ~/.ssh/config or user@host")
   if (text === 'Public domain is invalid; use a hostname such as relay.example.com') return desktopCopy("访问域名无效，请填写类似 relay.example.com 的域名", "Public domain is invalid; use a hostname such as relay.example.com")
   if (text === 'Relay URL is required') return desktopCopy("需要填写中继地址", "Relay URL is required")
+  if (text === 'Official relay URL is invalid') return desktopCopy("官方中转地址无效", "Official relay URL is invalid")
+  if (text === 'Official relay must use https://link.cn.com') return desktopCopy("官方中转必须使用 https://link.cn.com", "Official relay must use https://link.cn.com")
+  if (text === 'Official relay URL must use https://link.cn.com/m/<session>') return desktopCopy("官方中转地址必须使用 https://link.cn.com/m/<session>", "Official relay URL must use https://link.cn.com/m/<session>")
+  if (text === 'Official relay URL does not match its tunnel token') return desktopCopy("官方中转地址与隧道令牌不匹配", "Official relay URL does not match its tunnel token")
+  if (text === 'Official relay tunnel token is invalid') return desktopCopy("官方中转隧道令牌无效", "Official relay tunnel token is invalid")
   return text || desktopCopy("操作失败", "Request failed")
 }
 

@@ -1,5 +1,7 @@
 #!/bin/sh
-# Mobile sync relay via the Link website server (https://link.cn.com).
+# Legacy single-user SSH reverse tunnel for the Link website server.
+# New releases use the multi-user WebSocket relay (website/mobile-relay.service
+# + Caddy /m/* and /mobile-relay/v1 routes) instead of this script.
 #
 # Phones that cannot reach this Mac on the LAN (Wi-Fi client isolation, a
 # corporate network) reach the desktop sync server through the website host
@@ -16,7 +18,7 @@
 # Usage: website/mobile-relay.sh start|stop|status
 set -eu
 
-HOST_ALIAS="${LINK_RELAY_SSH_HOST:-steven-vps}"
+HOST_ALIAS="${LINK_RELAY_SSH_HOST:?set LINK_RELAY_SSH_HOST to the legacy SSH tunnel host}"
 REMOTE_PORT=19480
 LOCAL_PORT=19472
 RELAY_URL="https://link.cn.com"

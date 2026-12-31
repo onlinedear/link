@@ -4022,4 +4022,9 @@ export const CA: Record<string, string> = {
   "Updated {time}": "Actualitzada {time}",
   "Unavailable Meta Muse conversation (it may have been deleted); uncheck to remove it.": "Conversa de Meta Muse no disponible (potser s'ha suprimit); desmarca-la per treure-la.",
   "No Meta Muse conversations found yet. Open Meta Muse in BotArk, then refresh this list.": "Encara no s'han trobat converses de Meta Muse. Obre Meta Muse al BotArk i actualitza aquesta llista.",
+  "Official relay URL is invalid": "L'URL del relé oficial no és vàlida",
+  "Official relay must use https://link.cn.com": "El relé oficial ha d'utilitzar https://link.cn.com",
+  "Official relay URL must use https://link.cn.com/m/<session>": "L'URL del relé oficial ha d'utilitzar https://link.cn.com/m/<session>",
+  "Official relay URL does not match its tunnel token": "L'URL del relé oficial no coincideix amb el seu testimoni de túnel",
+  "Official relay tunnel token is invalid": "El testimoni de túnel del relé oficial no és vàlid",
 }
