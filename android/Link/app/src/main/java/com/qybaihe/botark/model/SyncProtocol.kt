@@ -684,7 +684,7 @@ data class WorkspaceSnapshot(
     val rooms: List<SyncedRoom> = emptyList(),
     val decisions: List<SyncedDecision>? = null,
     /** Desktop task board (each task in its own git worktree), read-only here. */
-    val tasks: List<SyncedTask>? = null
+    val tasks: List<SyncedTask>? = null,
     val activeRuns: List<SyncedLiveRun>? = null
 ) {
     companion object {

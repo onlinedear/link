@@ -81,7 +81,7 @@ fun BotListScreen(
     onOpenAddPicker: () -> Unit,
     onPickPlatform: (PlatformId) -> Unit,
     onReconnect: () -> Unit,
-    onOpenSettings: () -> Unit = {}
+    onOpenSettings: () -> Unit = {},
     onOpenRoom: (String) -> Unit = {},
     onStopLiveRun: (String) -> Unit = {}
 ) {
