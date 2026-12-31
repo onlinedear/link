@@ -4,12 +4,15 @@ import { cn } from '@/lib/cn'
 import { useT } from '@/lib/i18n'
 import { useDesktopLiveRunsStore } from '@/services/desktopLiveRunsSync'
 import { useBotStore } from '@/store/botStore'
+import { showLiveRuns } from '@/store/taskStore'
 
 export const LiveRunsNavButton = memo(function LiveRunsNavButton({ compact = false }: { compact?: boolean }) {
   const t = useT()
   const liveRunsOpen = useBotStore((s) => s.liveRunsOpen)
-  const openLiveRuns = useBotStore((s) => s.openLiveRuns)
   const count = useDesktopLiveRunsStore((s) => s.runs.length)
+  const handleOpen = () => {
+    showLiveRuns()
+  }
   const label = t('liveRunsOverview.nav')
   const ariaLabel = count > 0 ? t('liveRunsOverview.navWithCount', { count }) : label
   const badge = count > 99 ? '99+' : String(count)
@@ -22,7 +25,7 @@ export const LiveRunsNavButton = memo(function LiveRunsNavButton({ compact = fal
         aria-label={ariaLabel}
         aria-current={liveRunsOpen ? 'page' : undefined}
         data-testid="live-runs-nav"
-        onClick={openLiveRuns}
+        onClick={handleOpen}
         className={cn(
           'no-drag press relative mb-1.5 grid size-10 shrink-0 place-items-center rounded-full transition-colors',
           liveRunsOpen ? 'bg-active text-ink' : 'text-ink-secondary hover:bg-hover hover:text-ink'
@@ -48,7 +51,7 @@ export const LiveRunsNavButton = memo(function LiveRunsNavButton({ compact = fal
       aria-label={ariaLabel}
       aria-current={liveRunsOpen ? 'page' : undefined}
       data-testid="live-runs-nav"
-      onClick={openLiveRuns}
+      onClick={handleOpen}
       className={cn(
         'no-drag press mb-1.5 flex h-9 w-full shrink-0 items-center gap-2.5 rounded-xl px-2.5 text-left text-[13px] font-medium transition-colors',
         liveRunsOpen ? 'bg-active text-ink' : 'text-ink hover:bg-hover'

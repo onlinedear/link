@@ -21,11 +21,18 @@ export const useTasks = create<TaskState>(() => ({ tasks: [], boardOpen: false, 
 export function openTaskBoard(): void {
   const bot = useBotStore.getState()
   if (bot.canvasOpen) bot.closeCanvas()
+  if (bot.liveRunsOpen) bot.closeLiveRuns()
+  if (bot.settingsOpen) bot.setSettingsOpen(false)
   useTasks.setState({ boardOpen: true })
 }
 
 export function closeTaskBoard(): void {
   useTasks.setState({ boardOpen: false })
+}
+
+export function showLiveRuns(): void {
+  closeTaskBoard()
+  useBotStore.getState().openLiveRuns()
 }
 
 export async function refreshTaskStats(taskId: string): Promise<void> {
