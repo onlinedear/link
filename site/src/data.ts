@@ -10,18 +10,18 @@ export type Lang = 'zh' | 'en' | 'ja'
 export type PlatformKey = 'grok' | 'muse' | 'dot' | 'hark' | 'hermes' | 'antigravity'
 
 export const RELEASE_URLS = {
-  latest: 'https://github.com/qybaihe/botark/releases/latest',
-  macArm: 'https://github.com/qybaihe/botark/releases/latest',
-  macIntel: 'https://github.com/qybaihe/botark/releases/latest',
-  winX64: 'https://github.com/qybaihe/botark/releases/latest',
-  androidApk: 'https://github.com/qybaihe/botark/releases/latest',
-  linuxAppImage: 'https://github.com/qybaihe/botark/releases/latest',
+  latest: 'https://github.com/onlinedear/link/releases/latest',
+  macArm: 'https://github.com/onlinedear/link/releases/latest',
+  macIntel: 'https://github.com/onlinedear/link/releases/latest',
+  winX64: 'https://github.com/onlinedear/link/releases/latest',
+  androidApk: 'https://github.com/onlinedear/link/releases/latest',
+  linuxAppImage: 'https://github.com/onlinedear/link/releases/latest',
   iosRepo: 'https://github.com/onlinedear/link/tree/main/ios/Link',
-  repo: 'https://github.com/qybaihe/botark',
-  discussions: 'https://github.com/qybaihe/botark/discussions',
-  privacy: 'https://github.com/qybaihe/botark/blob/main/PRIVACY.md',
-  contributors: 'https://github.com/qybaihe/botark/graphs/contributors',
-  maintainer: 'https://github.com/qybaihe'
+  repo: 'https://github.com/onlinedear/link',
+  discussions: 'https://github.com/onlinedear/link/discussions',
+  privacy: 'https://github.com/onlinedear/link/blob/main/PRIVACY.md',
+  contributors: 'https://github.com/onlinedear/link/graphs/contributors',
+  maintainer: 'https://github.com/onlinedear'
 } as const
 
 export const PLATFORM_ICONS: Record<PlatformKey, string> = {
