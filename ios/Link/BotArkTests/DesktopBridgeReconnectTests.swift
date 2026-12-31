@@ -104,6 +104,14 @@ private actor MockDesktopBridge: DesktopBridgeServing {
         DecideDecisionApiResponse(ok: true, decisionId: decisionId, optionId: optionId, status: "resolved", alreadyResolved: false, code: nil, message: nil)
     }
 
+    func provisionOpenClaw(
+        desktop: PairedDesktopInfo,
+        accountId: String,
+        deviceId: String,
+        action: String
+    ) async throws -> [String: Any] { [:] }
+    func refreshHistory(desktop: PairedDesktopInfo, botId: String) async -> Bool { true }
+
     func stopLiveRun(desktop: PairedDesktopInfo, runId: String) async throws -> StopLiveRunApiResponse {
         StopLiveRunApiResponse(ok: true, stopped: true)
     }

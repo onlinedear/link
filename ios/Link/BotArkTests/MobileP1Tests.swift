@@ -761,6 +761,13 @@ private actor P1MockBridge: DesktopBridgeServing {
     func decideDecision(desktop: PairedDesktopInfo, decisionId: String, optionId: String, clientRequestId: String, secretValue: String?, secretScope: String?) async throws -> DecideDecisionApiResponse {
         DecideDecisionApiResponse(ok: true, decisionId: decisionId, optionId: optionId, status: "resolved", alreadyResolved: nil, code: nil, message: nil)
     }
+    func provisionOpenClaw(
+        desktop: PairedDesktopInfo,
+        accountId: String,
+        deviceId: String,
+        action: String
+    ) async throws -> [String: Any] { [:] }
+    func refreshHistory(desktop: PairedDesktopInfo, botId: String) async -> Bool { true }
     func stopLiveRun(desktop: PairedDesktopInfo, runId: String) async throws -> StopLiveRunApiResponse {
         stoppedRunIds.append(runId)
         return stopResponse

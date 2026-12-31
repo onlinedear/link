@@ -95,7 +95,7 @@ public enum PlatformId: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .metaMuse, .grok, .hermes, .antigravity, .qwen, .doubao, .gemini, .geminiWeb:
             return true
-        case .dot, .hark, .cue, .orca, .dsBot, .today:
+        case .dot, .hark, .cue, .orca, .kiro, .claudeCode, .openClaw, .dsBot, .today, .rooter:
             return false
         }
     }

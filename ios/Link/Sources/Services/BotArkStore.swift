@@ -177,6 +177,13 @@ internal protocol DesktopBridgeServing: Sendable {
         secretValue: String?,
         secretScope: String?
     ) async throws -> DecideDecisionApiResponse
+    func provisionOpenClaw(
+        desktop: PairedDesktopInfo,
+        accountId: String,
+        deviceId: String,
+        action: String
+    ) async throws -> [String: Any]
+    func refreshHistory(desktop: PairedDesktopInfo, botId: String) async -> Bool
     func stopLiveRun(desktop: PairedDesktopInfo, runId: String) async throws -> StopLiveRunApiResponse
     func fetchPromptTemplates(desktop: PairedDesktopInfo) async throws -> [SyncedPromptTemplate]
     func exportBot(
@@ -509,6 +516,7 @@ public final class BotArkStore {
             connectionState = .unpaired
             return
         }
+        let expectedDeviceId = desktop.deviceId
         reconnectInFlight = true
         defer { reconnectInFlight = false }
         if !connectionState.isDesktopReachable {
